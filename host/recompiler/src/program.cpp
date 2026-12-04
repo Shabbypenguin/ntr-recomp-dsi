@@ -185,6 +185,20 @@ Config load_config(const Program& program, const std::filesystem::path& dir) {
                                      ": expected '<module> <addr> replace|before|instead <c_function>'");
         cfg.hooks.push_back({m->id, uint32_t(std::stoul(addr, nullptr, 16)), repl, kind == "before", kind == "instead"});
     }
+
+    std::ifstream l(dir / "labels.txt");
+    lineno = 0;
+    while (l && std::getline(l, line)) {
+        lineno++;
+        line = trim(line);
+        if (line.empty()) continue;
+        std::istringstream ss(line);
+        std::string mod, addr;
+        ss >> mod >> addr;
+        const Module* m = program.module_by_name(mod);
+        if (!m || addr.empty()) throw std::runtime_error("labels.txt:" + std::to_string(lineno) + ": expected '<module> <addr>'");
+        cfg.labels.push_back({m->id, uint32_t(std::stoul(addr, nullptr, 16))});
+    }
     return cfg;
 }
 

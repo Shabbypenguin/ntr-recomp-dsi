@@ -65,6 +65,8 @@ struct Hook {
 struct Config {
     std::vector<FunctionSeed> functions;
     std::vector<Hook> hooks;
+    // labels.txt: targets of computed jumps inside a function (case labels reached with "bx rX"); (module, address).
+    std::vector<std::pair<int, uint32_t>> labels;
 };
 
 struct Program {
@@ -129,6 +131,7 @@ struct Function {
     bool encrypted = false;
     std::map<uint32_t, Instr> instrs;
     std::set<uint32_t> labels;
+    std::set<uint32_t> computed_targets;  // labels.txt entries owned by this function (checked at indirect jumps)
     std::vector<std::string> warnings;
 
     std::string c_name() const;

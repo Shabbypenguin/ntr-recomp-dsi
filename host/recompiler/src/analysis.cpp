@@ -97,6 +97,19 @@ struct Builder {
         std::set<uint32_t> labels;
         std::vector<std::string> warnings;
         std::vector<uint32_t> work{entry};
+        // Declared computed-jump targets owned by this function: the nearest seeded entry before them.
+        std::set<uint32_t> computed;
+        for (const auto& [lm, la] : program.config.labels) {
+            if (lm != module || la <= entry) continue;
+            uint32_t owner = 0;
+            for (const FunctionSeed& sd : program.config.functions)
+                if (sd.module == module && sd.addr <= la && sd.addr > owner) owner = sd.addr;
+            if (owner == entry) {
+                computed.insert(la);
+                labels.insert(la);
+                work.push_back(la);
+            }
+        }
 
         auto enqueue_local = [&](uint32_t target) {
             // Branches to another function's entry are tail calls, not part of this body.
@@ -221,6 +234,7 @@ struct Builder {
         Function& f = out.functions[fi];
         f.instrs = std::move(instrs);
         f.labels = std::move(labels);
+        f.computed_targets = std::move(computed);
         f.warnings = std::move(warnings);
     }
 };

@@ -186,6 +186,12 @@ private:
     std::string indirect_jump(const std::string& t_expr, bool interwork) {
         std::string s = "{ uint32_t t = " + t_expr + "; ";
         if (!interwork) s += fn_.thumb ? "t |= 1u; " : "t &= ~3u; ";
+        if (!fn_.computed_targets.empty()) {
+            s += "switch (t & ~1u) { ";
+            for (uint32_t la : fn_.computed_targets)
+                if (fn_.instrs.count(la)) s += fmt("case %s: goto L_%08x; ", hexc(la).c_str(), la);
+            s += "default: break; } ";
+        }
         s += "if (t == entry_lr) { NTR_SP_CHECK(" + hexc(fn_.entry | (fn_.thumb ? 1u : 0u)) + "); return; } ntr_jump(c, t, " + hexc(cur_->addr) + ", entry_lr); return; }";
         return s;
     }

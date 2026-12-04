@@ -312,6 +312,25 @@ void write_sector(uint32_t lba, const uint8_t* in) {
 
 }  // namespace
 
+bool modcrypt_decrypt(std::vector<uint8_t>& rom) {
+    if (rom.size() < 0x1000 || !(rom[0x1C] & 0x02)) return false;  // not modcrypted
+    if ((rom[0x1C] & 0x10) || (rom[0x1F] & 0x80)) return false;   // debug key: not handled
+    auto rd = [&](size_t o) { return uint32_t(rom[o]) | uint32_t(rom[o + 1]) << 8 | uint32_t(rom[o + 2]) << 16 | uint32_t(rom[o + 3]) << 24; };
+    uint8_t kx[16] = {'N', 'i', 'n', 't', 'e', 'n', 'd', 'o', rom[0xC], rom[0xD], rom[0xE], rom[0xF], rom[0xF], rom[0xE], rom[0xD], rom[0xC]};
+    uint8_t ky[16], key[16];
+    std::memcpy(ky, &rom[0x350], 16);  // first 16 bytes of the ARM9i HMAC
+    key_from_xy(kx, ky, key);
+    const struct { size_t area, iv; } areas[] = {{0x220, 0x300}, {0x228, 0x314}};  // IVs: ARM9 / ARM7 HMACs
+    for (const auto& a : areas) {
+        const uint32_t off = rd(a.area), size = (rd(a.area + 4) + 15) & ~15u;
+        if (!off || !size || uint64_t(off) + size > rom.size()) continue;
+        uint8_t iv[16];
+        for (int i = 0; i < 16; ++i) iv[i] = rom[a.iv + 15 - i];
+        ctr_xcrypt(key, iv, 0, &rom[off], size);
+    }
+    return true;
+}
+
 bool active() { return g.active; }
 uint64_t size() { return kTotalBytes + kFooterSize; }
 
