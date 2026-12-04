@@ -10,7 +10,7 @@ namespace recomp {
 
 std::string Function::c_name() const {
     char buf[64];
-    const char* mod = module == kModMain ? "main" : module == kModItcm ? "itcm" : module == kModDtcm ? "dtcm" : nullptr;
+    const char* mod = module == kModMain ? "main" : module == kModItcm ? "itcm" : module == kModDtcm ? "dtcm" : module == kModArm9i ? "arm9i" : nullptr;
     if (mod)
         std::snprintf(buf, sizeof buf, "fn_%s_%08x", mod, entry);
     else if (is_region(module))

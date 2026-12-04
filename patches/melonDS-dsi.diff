@@ -1,0 +1,72 @@
+diff --git a/src/ARM.h b/src/ARM.h
+index 88f970b..9e27472 100644
+--- a/src/ARM.h
++++ b/src/ARM.h
+@@ -183,6 +183,11 @@ public:
+ 
+     u32 ExceptionBase;
+ 
++    // ntr: high-level SWI hook. Called with the SWI number before the exception is taken; returning
++    // true skips the exception (the hook has already produced the result in the registers).
++    bool (*SWIHook)(ARM* cpu, u32 num, void* userdata) = nullptr;
++    void* SWIHookUserdata = nullptr;
++
+     MemRegion CodeMem;
+ 
+ #ifdef JIT_ENABLED
+diff --git a/src/ARMInterpreter.cpp b/src/ARMInterpreter.cpp
+index a5726e5..1481ca1 100644
+--- a/src/ARMInterpreter.cpp
++++ b/src/ARMInterpreter.cpp
+@@ -266,6 +266,7 @@ void A_MRC(ARM* cpu)
+ 
+ void A_SVC(ARM* cpu)
+ {
++    if (cpu->SWIHook && cpu->SWIHook(cpu, (cpu->CurInstr >> 16) & 0xFF, cpu->SWIHookUserdata)) return;
+     u32 oldcpsr = cpu->CPSR;
+     cpu->CPSR &= ~0xBF;
+     cpu->CPSR |= 0x93;
+@@ -278,6 +279,7 @@ void A_SVC(ARM* cpu)
+ 
+ void T_SVC(ARM* cpu)
+ {
++    if (cpu->SWIHook && cpu->SWIHook(cpu, cpu->CurInstr & 0xFF, cpu->SWIHookUserdata)) return;
+     u32 oldcpsr = cpu->CPSR;
+     cpu->CPSR &= ~0xBF;
+     cpu->CPSR |= 0x93;
+diff --git a/src/DSi.cpp b/src/DSi.cpp
+index 4a3f15a..0043e04 100644
+--- a/src/DSi.cpp
++++ b/src/DSi.cpp
+@@ -149,7 +149,7 @@ void DSi::Reset()
+ 
+     bool bios9full = (crc_low[0] != ARM9iBIOSLowCRC32) || (crc_full[0] == ARM9iBIOSCRC32);
+     bool bios7full = (crc_low[1] != ARM7iBIOSLowCRC32) || (crc_full[1] == ARM7iBIOSCRC32);
+-    FullBIOSBoot = bios9full && bios7full;
++    FullBIOSBoot = !ForceDirectBootSetup && bios9full && bios7full;
+     Log(LogLevel::Debug, "DSi: full BIOS boot = %d\n", FullBIOSBoot);
+ 
+     //ARM9.CP15Write(0x910, 0x0D00000A);
+diff --git a/src/DSi.h b/src/DSi.h
+index 58ff85c..23940be 100644
+--- a/src/DSi.h
++++ b/src/DSi.h
+@@ -47,7 +47,7 @@ enum
+     SCFG_DSiLoaderHack = (1<<30),
+ };
+ 
+-class DSi final : public NDS
++class DSi : public NDS
+ {
+ protected:
+     u32 GetSavestateConfig() override;
+@@ -191,6 +191,9 @@ public:
+ 
+     void SetDSPHLE(bool hle);
+ 
++    // ntr: treat the BIOS images as incomplete (direct-boot setup) even if they don't match a known dump.
++    bool ForceDirectBootSetup = false;
++
+ private:
+     bool FullBIOSBoot;
+ 

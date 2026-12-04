@@ -1,0 +1,260 @@
+From 9d9918b0cddcb134088937f21c8298a7a2fc0f19 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 12:37:34 +0000
+Subject: [PATCH] Four Swords AE (KQ9E) on ntr: DSi mode, TWL ROM layout, ARM9i
+ module, headless runner
+
+- runtime: RecompNDS on melonDS::DSi with FreeBIOS DSi images; DSi crypto SWIs
+  (RSA/SHA-1) and the DSi ARM7 pitch-table quirk in dsi_swi.cpp (ARM9 via swi.cpp,
+  ARM7 via a melonDS SWI hook); DSi LZ77-VRAM SWI numbers
+- common: TWL 16-byte autoload entries
+- recompiler: arm9i module at its run address (TWL startup copy)
+- kq9e/: function list (dsd + coverage), hooks (OS context + IRQ), build from
+  KQ9E_ROM, kq9e-headless test runner; patches for melonDS and ds-decomp
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UX6hAu3rxPzr1xrRp89ydQ
+---
+ CMakeLists.txt                   |  1 +
+ kq9e/CMakeLists.txt              | 46 ++++++++++++++++++++++++++++++++
+ kq9e/config/hooks.txt            | 10 +++++++
+ kq9e/config/regions.txt          |  2 ++
+ kq9e/kq9e_hooks.cpp              | 38 ++++++++++++++++++++++++++
+ runtime/CMakeLists.txt           |  1 +
+ runtime/src/runtime.cpp          | 24 +++++++++++++++--
+ runtime/src/runtime_internal.hpp |  9 ++++---
+ 8 files changed, 126 insertions(+), 5 deletions(-)
+ create mode 100644 kq9e/CMakeLists.txt
+ create mode 100644 kq9e/config/hooks.txt
+ create mode 100644 kq9e/config/regions.txt
+ create mode 100644 kq9e/kq9e_hooks.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 461eba0..aa017f1 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -40,6 +40,7 @@ if(FFCC_BUILD_GAME)
+   add_subdirectory(third_party)
+   add_subdirectory(runtime)
+   add_subdirectory(game)
++  add_subdirectory(kq9e)
+ endif()
+ 
+ if(FFCC_BUILD_TESTS)
+diff --git a/kq9e/CMakeLists.txt b/kq9e/CMakeLists.txt
+new file mode 100644
+index 0000000..b9435ad
+--- /dev/null
++++ b/kq9e/CMakeLists.txt
+@@ -0,0 +1,46 @@
++# Four Swords Anniversary Edition (KQ9E, DSiWare) on the ntr runtime.
++set(KQ9E_CONFIG ${CMAKE_CURRENT_SOURCE_DIR}/config)
++
++# The recompiled game: generated from your own ROM at build time and never committed (see game/CMakeLists.txt).
++# KQ9E_ROM must be the decrypted dump (modcrypt and secure area), as the setup tool will produce.
++if(KQ9E_ROM)
++  set(KQ9E_GEN_DIR ${CMAKE_BINARY_DIR}/kq9e_generated)
++  set(KQ9E_GEN_SOURCES ${KQ9E_GEN_DIR}/func_table.c)
++  foreach(i RANGE 63)
++    string(LENGTH "${i}" _len)
++    if(_len EQUAL 1)
++      set(i "00${i}")
++    elseif(_len EQUAL 2)
++      set(i "0${i}")
++    endif()
++    list(APPEND KQ9E_GEN_SOURCES ${KQ9E_GEN_DIR}/funcs_${i}.c)
++  endforeach()
++  add_custom_command(
++    OUTPUT ${KQ9E_GEN_SOURCES} ${KQ9E_GEN_DIR}/funcs.h
++    COMMAND ntr-recomp --allow-unknown-rom --rom "${KQ9E_ROM}" --config "${KQ9E_CONFIG}" --out "${KQ9E_GEN_DIR}"
++            --report "${CMAKE_BINARY_DIR}/kq9e_recomp_report.txt"
++    DEPENDS ntr-recomp ${KQ9E_CONFIG}/functions.txt ${KQ9E_CONFIG}/hooks.txt ${KQ9E_CONFIG}/regions.txt "${KQ9E_ROM}"
++    COMMENT "Recompiling Four Swords from your ROM"
++    VERBATIM)
++  add_library(kq9e_game MODULE ${KQ9E_GEN_SOURCES})
++  target_include_directories(kq9e_game PRIVATE ${KQ9E_GEN_DIR} ${CMAKE_SOURCE_DIR}/runtime/include)
++  target_compile_definitions(kq9e_game PRIVATE NTR_GAME_MODULE=1)
++  set_target_properties(kq9e_game PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
++                                             RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
++                                             C_VISIBILITY_PRESET hidden)
++  if(MSVC)
++    target_compile_options(kq9e_game PRIVATE /w /GS- /Zl /O1)
++    target_link_options(kq9e_game PRIVATE /NODEFAULTLIB /NOENTRY)
++  else()
++    target_compile_options(kq9e_game PRIVATE -w -ffreestanding -fno-stack-protector -O1)
++    target_link_options(kq9e_game PRIVATE -nostdlib)
++  endif()
++endif()
++
++# Headless test runner.
++add_executable(kq9e-headless headless.cpp kq9e_hooks.cpp)
++target_include_directories(kq9e-headless PRIVATE ${CMAKE_SOURCE_DIR}/runtime/include)
++target_link_libraries(kq9e-headless PRIVATE ntr_runtime ntr_common)
++if(NOT MSVC AND NOT APPLE)
++  target_link_libraries(kq9e-headless PRIVATE "$<LINK_GROUP:RESCAN,ntr_runtime,melonds_core,melonds_net>" ${CMAKE_DL_LIBS})
++endif()
+diff --git a/kq9e/config/hooks.txt b/kq9e/config/hooks.txt
+new file mode 100644
+index 0000000..8af13dc
+--- /dev/null
++++ b/kq9e/config/hooks.txt
+@@ -0,0 +1,10 @@
++# Recompiler hooks for KQ9E (Four Swords Anniversary Edition).
++# Format: <module> <address> replace|before|instead <c_function>
++
++# TWL SDK thread context switches: guest threads run on host fibers (runtime/src/nitro.cpp).
++main 02017eb8 replace ntr_nitro_save_context   # OS_SaveContext
++main 02017f04 replace ntr_nitro_load_context   # OS_LoadContext
++main 02017e4c replace ntr_nitro_init_context   # OS_InitContext
++
++# IRQ dispatch (table at 0x02FE0020; returns into OS_IrqHandler_ThreadSwitch at 0x01FF8148).
++itcm 01ff80f0 replace kq9e_os_irq_handler      # OS_IrqHandler
+diff --git a/kq9e/config/regions.txt b/kq9e/config/regions.txt
+new file mode 100644
+index 0000000..6aab730
+--- /dev/null
++++ b/kq9e/config/regions.txt
+@@ -0,0 +1,2 @@
++# Code regions: code copied to another address at run time.
++# Facts only: <name> <carrying module> <source address> <size> <run address> [interpret].
+diff --git a/kq9e/kq9e_hooks.cpp b/kq9e/kq9e_hooks.cpp
+new file mode 100644
+index 0000000..4a0c61e
+--- /dev/null
++++ b/kq9e/kq9e_hooks.cpp
+@@ -0,0 +1,38 @@
++// Four Swords Anniversary Edition (KQ9E): the game's hooks (kq9e/config/hooks.txt), looked up by name when the
++// recompiled game module is loaded.
++#include "kq9e_hooks.hpp"
++
++#include <cstring>
++
++#include "ntr/nitro.h"
++#include "ntr/recomp.h"
++
++namespace {
++
++// TWL SDK addresses (KQ9E, USA).
++constexpr uint32_t kOsIrqTable = 0x02FE0020;              // OS_IRQTable (the game's DTCM is at 0x02FE0000)
++constexpr uint32_t kOsIrqHandlerThreadSwitch = 0x01FF8148;  // OS_IrqHandler_ThreadSwitch (ITCM)
++
++}  // namespace
++
++extern "C" void kq9e_os_irq_handler(NtrCpu* c) { ntr::nitro::irq_handler(c, kOsIrqTable, kOsIrqHandlerThreadSwitch); }
++
++namespace kq9e {
++
++void* find_hook(const char* name) {
++    struct Hook {
++        const char* name;
++        void* fn;
++    };
++    static const Hook hooks[] = {
++        {"kq9e_os_irq_handler", reinterpret_cast<void*>(&kq9e_os_irq_handler)},
++        {"ntr_nitro_save_context", reinterpret_cast<void*>(&ntr_nitro_save_context)},
++        {"ntr_nitro_load_context", reinterpret_cast<void*>(&ntr_nitro_load_context)},
++        {"ntr_nitro_init_context", reinterpret_cast<void*>(&ntr_nitro_init_context)},
++    };
++    for (const Hook& h : hooks)
++        if (!std::strcmp(h.name, name)) return h.fn;
++    return nullptr;
++}
++
++}  // namespace kq9e
+diff --git a/runtime/CMakeLists.txt b/runtime/CMakeLists.txt
+index 7332988..f5a0755 100644
+--- a/runtime/CMakeLists.txt
++++ b/runtime/CMakeLists.txt
+@@ -2,6 +2,7 @@
+ add_library(ntr_runtime STATIC
+   src/runtime.cpp
+   src/swi.cpp
++  src/dsi_swi.cpp
+   src/nitro.cpp
+   src/fiber.cpp
+   src/gl_between.cpp
+diff --git a/runtime/src/runtime.cpp b/runtime/src/runtime.cpp
+index be62cf4..19dedee 100644
+--- a/runtime/src/runtime.cpp
++++ b/runtime/src/runtime.cpp
+@@ -11,6 +11,7 @@
+ #include <cstring>
+ 
+ #include "Args.h"
++#include "dsi_swi.hpp"
+ #include "GPU.h"
+ #include "GPU_OpenGL.h"
+ #include "GPU_Soft.h"
+@@ -72,8 +73,12 @@ RuntimeImpl::RuntimeImpl(std::vector<uint8_t> rom, const GameCode& code, Host& h
+     }
+ 
+     set_fast_cart(options.fast_cart);
+-    melonDS::NDSArgs args;
++    melonDS::DSiArgs args;
+     args.JIT = std::nullopt;
++    // No console dumps: FreeBIOS's DS and DSi images. The DSi SWIs it lacks are handled in dsi_swi.cpp
++    // (ARM9: swi.cpp; ARM7: the SWI hook installed below).
++    args.ARM9iBIOS = std::make_unique<melonDS::DSiBIOSImage>(melonDS::FreeBIOSGetTwlArm9());
++    args.ARM7iBIOS = std::make_unique<melonDS::DSiBIOSImage>(melonDS::FreeBIOSGetTwlArm7());
+     args.OutputSampleRate = 48000.0;
+     // Local wireless with other instances on this PC: each console needs a MAC address of its own (melonDS's scheme
+     // for its instances; the first instance keeps the default).
+@@ -132,6 +137,21 @@ RuntimeImpl::RuntimeImpl(std::vector<uint8_t> rom, const GameCode& code, Host& h
+         args.Firmware.UpdateChecksums();
+     }
+     nds = std::make_unique<RecompNDS>(std::move(args), this);
++    nds->ARM7.SWIHook = [](melonDS::ARM* arm, u32 num, void* ud) -> bool {
++        auto* n = static_cast<RecompNDS*>(ud);
++        u32 r[4] = {arm->R[0], arm->R[1], arm->R[2], arm->R[3]};
++        bool handled;
++        if (num == 0x1B) {
++            handled = dsi::pitch_table_arm7(r);
++        } else {
++            const dsi::Mem mem{n, [](void* x, u32 a) { return static_cast<RecompNDS*>(x)->ARM7Read8(a); },
++                               [](void* x, u32 a, u8 v) { static_cast<RecompNDS*>(x)->ARM7Write8(a, v); }};
++            handled = dsi::crypto_swi(mem, num, r);
++        }
++        if (handled) for (int i = 0; i < 4; i++) arm->R[i] = r[i];
++        return handled;
++    };
++    nds->ARM7.SWIHookUserdata = nds.get();
+ 
+     melonDS::NDSCart::NDSCartArgs cart_args;
+     if (!options.save_data.empty()) {
+@@ -144,7 +164,7 @@ RuntimeImpl::RuntimeImpl(std::vector<uint8_t> rom, const GameCode& code, Host& h
+     nds->SetNDSCart(std::move(cart));
+     nds->Reset();
+     apply_cpu_speed(options.cpu_speed);
+-    nds->SetupDirectBoot("game.nds");
++    nds->melonDS::NDS::SetupDirectBoot("game.nds");  // runs DSi::SetupDirectBoot() through the virtual
+     nds->Start();
+     apply_video(options.video);
+     if ((options.gx_probe || options.gx_check || options.gx_dump_at_frame) && !gx_) gx_ = std::make_unique<gx::Streams>(nds->GPU.GPU3D);
+diff --git a/runtime/src/runtime_internal.hpp b/runtime/src/runtime_internal.hpp
+index 7f2b9ce..b4b93f5 100644
+--- a/runtime/src/runtime_internal.hpp
++++ b/runtime/src/runtime_internal.hpp
+@@ -8,6 +8,7 @@
+ #include <unordered_map>
+ #include <vector>
+ 
++#include "DSi.h"
+ #include "NDS.h"
+ #include "fiber.hpp"
+ #include "gl_between.hpp"
+@@ -30,10 +31,12 @@ constexpr u32 kFiberTokenMask = 0xFF000000u;
+ constexpr u32 kBiosIrqReturn = 0xFFFF0290u;
+ constexpr u32 kHleCallReturn = 0xFFFF0300u;
+ 
+-// melonDS's NDS with the scheduler internals we drive ourselves exposed.
+-class RecompNDS final : public melonDS::NDS {
++// melonDS's DSi (Four Swords AE is DSiWare) with the scheduler internals we drive ourselves exposed.
++// The DSi BIOS images are FreeBIOS stand-ins, so the direct-boot setup is forced (melonDS would otherwise
++// take them for complete dumps and boot through them).
++class RecompNDS final : public melonDS::DSi {
+ public:
+-    RecompNDS(melonDS::NDSArgs&& args, void* userdata) : NDS(std::move(args), userdata) {}
++    RecompNDS(melonDS::DSiArgs&& args, void* userdata) : DSi(std::move(args), userdata) { ForceDirectBootSetup = true; }
+     void run_system(u64 ts) { RunSystem(ts); }
+     u64 next_target() { return NextTarget(); }
+     melonDS::DMA& dma(int i) { return DMAs[i]; }

@@ -19,6 +19,7 @@ constexpr int kModMain = 0;
 constexpr int kModItcm = 1;
 constexpr int kModDtcm = 2;
 constexpr int kModArm7 = 3;
+constexpr int kModArm9i = 4;  // DSi: the TWL-only ARM9 binary (header 0x1C0), loaded beside main at boot
 constexpr int kModOverlayBase = 100;
 // Code regions (regions.txt): code carried inside an overlay and copied elsewhere (ITCM) at run time. They are
 // overlay-like for the runtime, which tells them apart from what else lives at that address by probe words.

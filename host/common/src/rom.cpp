@@ -189,13 +189,17 @@ Arm9Image Rom::load_arm9() const {
     if (!in_image(p.autoload_list, p.autoload_list_end - p.autoload_list))
         throw RomError("ARM9 autoload list outside image");
 
+    // TWL SDK (DSi-enhanced/exclusive titles, header unit code bit 1) lists autoloads as 16-byte entries
+    // {run address, size, static initialiser list, bss size}; NitroSDK as 12-byte {run address, size, bss size}.
+    const bool twl = (slice(0x12, 1)[0] & 0x02) != 0;
+    const uint32_t entry_size = twl ? 16 : 12;
     uint32_t data_addr = p.autoload_start;
-    for (uint32_t e = p.autoload_list; e < p.autoload_list_end; e += 12) {
+    for (uint32_t e = p.autoload_list; e < p.autoload_list_end; e += entry_size) {
         uint32_t off = e - img.ram_addr;
         Autoload a;
         a.run_addr = rd32(img.static_image, off);
         a.size = rd32(img.static_image, off + 4);
-        a.bss_size = rd32(img.static_image, off + 8);
+        a.bss_size = rd32(img.static_image, off + (twl ? 12 : 8));
         if (!in_image(data_addr, a.size)) throw RomError("ARM9 autoload data outside image");
         auto src = img.static_image.begin() + (data_addr - img.ram_addr);
         a.data.assign(src, src + a.size);

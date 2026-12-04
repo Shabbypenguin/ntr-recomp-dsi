@@ -58,6 +58,31 @@ Program load_program(const ntr::Rom& rom) {
         p.modules.push_back(std::move(m));
     }
 
+    // DSi-enhanced/exclusive titles (unit code bit 1): the ARM9i binary, at header 0x1C0 {rom offset, -, ram address,
+    // size}. It must already be decrypted (modcrypt) in the dump.
+    if (const auto raw = rom.bytes(); raw.size() >= 0x1D0 && (raw[0x12] & 0x02)) {
+        auto rd = [&](size_t o) { return uint32_t(raw[o]) | uint32_t(raw[o + 1]) << 8 | uint32_t(raw[o + 2]) << 16 | uint32_t(raw[o + 3]) << 24; };
+        const uint32_t off = rd(0x1C0), ram = rd(0x1C8), size = rd(0x1CC);
+        if (size >= 0x14 && uint64_t(off) + size <= raw.size()) {
+            Module m;
+            m.id = kModArm9i;
+            m.name = "arm9i";
+            // The TWL SDK's startup code copies it out of its load area: a 4-byte header, the code, then one
+            // 16-byte autoload entry {run address, size, static initialisers, bss size} at the very end. Without
+            // that layout, keep the load address.
+            const uint32_t e = off + size - 16;
+            const uint32_t run = rd(e), run_size = rd(e + 4);
+            if (run_size + 0x14 == size && run >= 0x02000000 && run < 0x03000000) {
+                m.base = run;
+                m.data.assign(raw.begin() + off + 4, raw.begin() + off + 4 + run_size);
+            } else {
+                m.base = ram;
+                m.data.assign(raw.begin() + off, raw.begin() + off + size);
+            }
+            p.modules.push_back(std::move(m));
+        }
+    }
+
     for (uint32_t i = 0; i < rom.overlays9().size(); i++) {
         ntr::Overlay ov = rom.load_overlay9(i);
         Module m;
