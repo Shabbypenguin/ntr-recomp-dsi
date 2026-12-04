@@ -66,7 +66,7 @@ public:
         out_ += "void " + fn_.c_name() + "(NtrCpu* c) {\n";
         if (!fn_.name.empty()) out_ = "/* " + fn_.name + " */\n" + out_;
         if (!fn_.hook.empty()) {
-            out_ += "    " + fn_.hook + "(c);\n}\n\n";
+            out_ += "    c->tail_lr = 0;\n    " + fn_.hook + "(c);\n}\n\n";
             return out_;
         }
         if (fn_.encrypted || fn_.instrs.empty()) {
@@ -151,10 +151,13 @@ private:
                 // run it here, so the return is checked against this function's entry LR. Called as a function, it
                 // would compare against LR at the branch, which an earlier call in this function may have changed.
                 if (std::string inl = inline_epilogue(*f); !inl.empty()) return inl;
-                return f->c_name() + "(c); return;";
+                // A tail branch returns to this function's caller, so the target gets this function's entry LR, not
+                // LR at the branch: hand-written code pushes LR, makes calls (which leave LR pointing into the callee
+                // chain), then branches to code that ends with "pop {pc}".
+                return "c->tail_lr = entry_lr; " + f->c_name() + "(c); return;";
             }
         }
-        return fmt("ntr_call(c, %s); return;", hexc(target | (thumb ? 1 : 0)).c_str());
+        return fmt("ntr_jump(c, %s, %s, entry_lr); return;", hexc(target | (thumb ? 1 : 0)).c_str(), hexc(cur_ ? cur_->addr : fn_.entry).c_str());
     }
 
     // The code of `f`'s first instruction when it is a function return on its own (pop/ldm with pc, bx lr), else "".
@@ -177,9 +180,9 @@ private:
         auto tm = static_target_module(prog_, fn_.module, target);
         if (tm) {
             if (const Function* f = an_.find(*tm, target); f && f->thumb == thumb)
-                return "NTR_SP_CALL(" + f->c_name() + ", " + hexc(cur_->addr) + ");";
+                return "NTR_CALL(NTR_SP_CALL(" + f->c_name() + ", " + hexc(cur_->addr) + "));";
         }
-        return fmt("ntr_call(c, %s);", hexc(target | (thumb ? 1 : 0)).c_str());
+        return fmt("NTR_CALL(ntr_call(c, %s));", hexc(target | (thumb ? 1 : 0)).c_str());
     }
 
     // Jump to a computed address held in C variable `t`. `interwork`: bit 0 selects Thumb (BX/LDR pc on ARMv5).
@@ -192,7 +195,7 @@ private:
                 if (fn_.instrs.count(la)) s += fmt("case %s: goto L_%08x; ", hexc(la).c_str(), la);
             s += "default: break; } ";
         }
-        s += "if (t == entry_lr) { NTR_SP_CHECK(" + hexc(fn_.entry | (fn_.thumb ? 1u : 0u)) + "); return; } ntr_jump(c, t, " + hexc(cur_->addr) + ", entry_lr); return; }";
+        s += "if (t == entry_lr) { NTR_SP_CHECK(" + hexc(fn_.entry | (fn_.thumb ? 1u : 0u)) + "); return; } if (ntr_unwind(c, t)) return; ntr_jump(c, t, " + hexc(cur_->addr) + ", entry_lr); return; }";
         return s;
     }
 
@@ -303,11 +306,11 @@ private:
         case 0:
         case 1: {
             if ((op & 0x0FFFFFF0) == 0x012FFF10) {
-                if (cur_->flow == Flow::IndirectCall) return fmt("ntr_call(c, R(%u));", op & 15);  // after mov lr, pc
+                if (cur_->flow == Flow::IndirectCall) return fmt("NTR_CALL(ntr_call(c, R(%u)));", op & 15);  // after mov lr, pc
                 return indirect_jump(fmt("R(%u)", op & 15), true);
             }
             if ((op & 0x0FFFFFF0) == 0x012FFF30)
-                return fmt("{ uint32_t t = R(%u); R(14) = %s; ntr_call(c, t); }", op & 15, hexc(a + 4).c_str());
+                return fmt("{ uint32_t t = R(%u); R(14) = %s; NTR_CALL(ntr_call(c, t)); }", op & 15, hexc(a + 4).c_str());
             bool imm = op & (1u << 25);
             if (!imm && (op & 0x90) == 0x90) return arm_extra(op, a);
             uint32_t opcode = bits(op, 24, 21);
@@ -704,7 +707,7 @@ private:
             if (op & 0x80) {  // BLX reg
                 if (auto k = known_.find(int(rm)); k != known_.end() && rm != 14)
                     return fmt("R(14) = %s; ", hexc((a + 2) | 1).c_str()) + call(k->second & ~1u, k->second & 1);
-                return fmt("{ uint32_t t = %s; R(14) = %s; ntr_call(c, t); }", m.c_str(), hexc((a + 2) | 1).c_str());
+                return fmt("{ uint32_t t = %s; R(14) = %s; NTR_CALL(ntr_call(c, t)); }", m.c_str(), hexc((a + 2) | 1).c_str());
             }
             // BX after `mov lr, rN` holding the address after it: a call (analysis marked it).
             if (cur_->flow == Flow::IndirectCall) {
@@ -712,7 +715,7 @@ private:
                 const std::string cont = cur_->target == a + 4 ? fmt(" goto L_%08x;", a + 4) : "";
                 if (auto k = known_.find(int(rm)); k != known_.end() && rm != 14)
                     return call(k->second & ~1u, k->second & 1) + cont;
-                return fmt("{ uint32_t t = %s; ntr_call(c, t); }", m.c_str()) + cont;
+                return fmt("{ uint32_t t = %s; NTR_CALL(ntr_call(c, t)); }", m.c_str()) + cont;
             }
             // BX: a constant target loaded from a literal pool is a static tail call (thunks).
             if (auto k = known_.find(int(rm)); k != known_.end() && rm != 14) return tail_call(k->second & ~1u, k->second & 1);

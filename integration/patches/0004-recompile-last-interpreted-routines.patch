@@ -1,0 +1,87 @@
+From dcd8e1cb80b692991bb209a581264e374a256e9f Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 17:14:50 +0000
+Subject: [PATCH] KQ9E: recompile the last interpreted game routines
+
+Split four hand-written handlers out of the functions dsd merged them into, pass the
+jumper's entry LR on direct tail branches, and support callees that return on their
+caller's behalf (pop of the caller's pushed LR) through a per-thread LR ring.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UX6hAu3rxPzr1xrRp89ydQ
+---
+ runtime/src/runtime.cpp          | 14 +++++++++++++-
+ runtime/src/runtime_internal.hpp |  3 +++
+ 2 files changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/runtime/src/runtime.cpp b/runtime/src/runtime.cpp
+index 1eaa9aa..6efec64 100644
+--- a/runtime/src/runtime.cpp
++++ b/runtime/src/runtime.cpp
+@@ -760,7 +760,7 @@ void RuntimeImpl::dump_state() {
+ }
+ 
+ void RuntimeImpl::jump(u32 target, u32 from, u32 entry_lr) {
+-    if (options.trace_calls) log("jump %08x -> %08x\n", from, target);
++    if (options.trace_calls) log("jump %08x -> %08x (entry_lr %08x, lr %08x)\n", from, target, entry_lr, cpu.r[14]);
+     if (lookup(target)) {
+         // An indirect tail jump: the target returns on behalf of the jumping function, so it expects that
+         // function's return address even when LR still holds something else (KQ9E's state dispatchers push LR,
+@@ -889,10 +889,20 @@ void RuntimeImpl::resume_at(u32 pc) {
+             fibers_[prev].alive ? "" : ", previous one ended");
+     current_fiber_ = k;
+     fibers_[k].saved = false;
++    enter_fiber_lr_ring(prev, k);
+     fiber_switch(fibers_[prev].fiber, fibers_[k].fiber);
+     cleanup_dead_fibers();
+ }
+ 
++void RuntimeImpl::enter_fiber_lr_ring(u32 prev, u32 k) {
++    if (cpu.unwind_to) fatal("guest thread switch during an early return to %08x", cpu.unwind_to);
++    if (prev != k) fibers_[prev].lr_depth = cpu.lr_depth;
++    GuestFiber& f = fibers_[k];
++    if (!f.lr_ring) f.lr_ring.reset(new u32[NTR_LR_RING]());
++    cpu.lr_ring = f.lr_ring.get();
++    cpu.lr_depth = f.lr_depth;
++}
++
+ void RuntimeImpl::discard_token(u32 pc) {
+     if (!is_token(pc & ~1u)) return;
+     u32 k = ((pc & ~1u) - kFiberTokenBase) / 4;
+@@ -906,6 +916,7 @@ void RuntimeImpl::cleanup_dead_fibers() {
+         if (!f.alive && f.fiber && i != current_fiber_) {
+             fiber_destroy(f.fiber);
+             f.fiber = nullptr;
++            f.lr_ring.reset();
+         }
+     }
+ }
+@@ -914,6 +925,7 @@ int RuntimeImpl::run() {
+     root_fiber_ = fiber_init_thread();
+     fibers_[0].fiber = fiber_create(1u << 20, &RuntimeImpl::fiber_main, this);
+     current_fiber_ = 0;
++    enter_fiber_lr_ring(0, 0);
+     fiber_switch(root_fiber_, fibers_[0].fiber);
+     return exit_code_;
+ }
+diff --git a/runtime/src/runtime_internal.hpp b/runtime/src/runtime_internal.hpp
+index b4b93f5..bf5224d 100644
+--- a/runtime/src/runtime_internal.hpp
++++ b/runtime/src/runtime_internal.hpp
+@@ -47,6 +47,8 @@ struct GuestFiber {
+     u32 start_pc = 0;     // entry for a fresh thread (bit 0 = Thumb)
+     bool alive = false;
+     bool saved = false;   // its context was saved since it last resumed (so it can be resumed again)
++    std::unique_ptr<u32[]> lr_ring;  // NtrCpu.lr_ring while this thread runs
++    u32 lr_depth = 0;
+ };
+ 
+ [[noreturn]] void fatal(const char* fmt, ...);
+@@ -138,6 +140,7 @@ private:
+     void take_irq();
+     void swap_banks(u32 old_mode, u32 new_mode);
+     void cleanup_dead_fibers();
++    void enter_fiber_lr_ring(u32 prev, u32 k);
+     static void fiber_main(void* arg);
+ 
+     std::vector<uint8_t*> read_pages_, write_pages_;

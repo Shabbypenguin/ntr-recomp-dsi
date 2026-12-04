@@ -40,7 +40,15 @@ struct NtrCpu {
     /* Set by the runtime for a function entered through an indirect tail jump: the return address the jumping
      * function was entered with (its own return is what the target performs). 0 = use LR. */
     uint32_t tail_lr;
+    /* Entry LR of each recompiled function with a direct call in progress, innermost last (ring of
+     * NTR_LR_RING; per guest thread, swapped by the runtime), and the return address a function popped that belongs
+     * to one of them: hand-written code that ends a callee with "pop {pc}" on its caller's pushed LR (an early exit
+     * from both). While nonzero, functions return until the one entered with that LR, whose caller then continues. */
+    uint32_t* lr_ring;
+    uint32_t lr_depth;
+    uint32_t unwind_to;
 };
+#define NTR_LR_RING 1024u
 
 /* One entry per recompiled function. `addr` has bit 0 set for Thumb functions. */
 typedef struct NtrFuncEntry {
@@ -180,6 +188,19 @@ void ntr_fill_host_api(NtrHostApi* api);
 #define NTR_SP_CHECK(f) ((void)0)
 #define NTR_SP_CALL(fn, site) fn(c)
 #endif
+/* A direct call from a recompiled function (see NtrCpu.unwind_to). */
+#define NTR_CALL(call) do { \
+        c->lr_ring[c->lr_depth++ & (NTR_LR_RING - 1)] = entry_lr; \
+        call; \
+        c->lr_depth--; \
+        if (c->unwind_to) { if (c->unwind_to == entry_lr) c->unwind_to = 0; return; } \
+    } while (0)
+/* A return to `t` that is not this function's: an early return from one of the calls in progress? */
+static inline int ntr_unwind(NtrCpu* c, uint32_t t) {
+    for (uint32_t i = 1; i <= 4 && i <= c->lr_depth; i++)
+        if (c->lr_ring[(c->lr_depth - i) & (NTR_LR_RING - 1)] == t) { c->unwind_to = t; return 1; }
+    return 0;
+}
 #define POLL() do { if (c->cycles >= c->next_event) ntr_poll(c); } while (0)
 
 static inline uint32_t ntr_get_cpsr(NtrCpu* c) {
