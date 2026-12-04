@@ -146,10 +146,31 @@ private:
         if (thumb == fn_.thumb && fn_.instrs.count(target)) return fmt("goto L_%08x;", target);
         auto tm = static_target_module(prog_, fn_.module, target);
         if (tm) {
-            if (const Function* f = an_.find(*tm, target); f && f->thumb == thumb)
+            if (const Function* f = an_.find(*tm, target); f && f->thumb == thumb) {
+                // A branch to a shared epilogue (hand-written code that ends several functions with one "pop {pc}"):
+                // run it here, so the return is checked against this function's entry LR. Called as a function, it
+                // would compare against LR at the branch, which an earlier call in this function may have changed.
+                if (std::string inl = inline_epilogue(*f); !inl.empty()) return inl;
                 return f->c_name() + "(c); return;";
+            }
         }
         return fmt("ntr_call(c, %s); return;", hexc(target | (thumb ? 1 : 0)).c_str());
+    }
+
+    // The code of `f`'s first instruction when it is a function return on its own (pop/ldm with pc, bx lr), else "".
+    std::string inline_epilogue(const Function& f) {
+        if (&f == &fn_ || f.instrs.empty()) return {};
+        const Instr& first = f.instrs.begin()->second;
+        if (first.addr != f.entry) return {};
+        const uint32_t op = first.op;
+        if (f.thumb) {
+            if ((op & 0xFF00) == 0xBD00) return thumb_push_pop(op) + " return;";
+            if (op == 0x4770) return indirect_jump("R(14)", true);
+        } else {
+            if ((op & 0xFFFF8000) == 0xE8BD8000) return arm_ldm_stm(op, first.addr) + " return;";
+            if (op == 0xE12FFF1E) return indirect_jump("R(14)", true);
+        }
+        return {};
     }
 
     std::string call(uint32_t target, bool thumb) {

@@ -25,6 +25,7 @@
 #include "SPI_Firmware.h"
 #include "instance_lan.hpp"
 #include "local_wireless.hpp"
+#include "vnand.hpp"
 #include "runtime_internal.hpp"
 
 namespace melonDS::Platform {
@@ -33,14 +34,17 @@ void SignalStop(StopReason reason, void* userdata) { ntr::log("melonDS stop sign
 
 // ---- files ----
 
+// A real file, or (f == nullptr) the virtual DSi NAND (vnand.cpp), read and written at `pos`.
 struct FileHandle {
     std::FILE* f;
+    u64 pos = 0;
 };
 
 std::string GetLocalFilePath(const std::string& filename) { return filename; }
 
 FileHandle* OpenFile(const std::string& path, FileMode mode) {
     if ((mode & FileMode::ReadWrite) == FileMode::None) return nullptr;
+    if (path == ntr::vnand::kVirtualNandPath) return ntr::vnand::active() ? new FileHandle{nullptr} : nullptr;
     bool exists = std::filesystem::exists(path);
     if ((mode & FileMode::NoCreate) && !exists) return nullptr;
     const char* m;
@@ -68,24 +72,49 @@ bool CheckFileWritable(const std::string& filepath) {
 }
 bool CheckLocalFileWritable(const std::string& filepath) { return CheckFileWritable(filepath); }
 bool CloseFile(FileHandle* file) {
-    bool ok = std::fclose(file->f) == 0;
+    bool ok = !file->f || std::fclose(file->f) == 0;
     delete file;
     return ok;
 }
-bool IsEndOfFile(FileHandle* file) { return std::feof(file->f) != 0; }
-bool FileReadLine(char* str, int count, FileHandle* file) { return std::fgets(str, count, file->f) != nullptr; }
-u64 FilePosition(FileHandle* file) { return u64(std::ftell(file->f)); }
+bool IsEndOfFile(FileHandle* file) { return file->f ? std::feof(file->f) != 0 : file->pos >= ntr::vnand::size(); }
+bool FileReadLine(char* str, int count, FileHandle* file) { return file->f && std::fgets(str, count, file->f) != nullptr; }
+u64 FilePosition(FileHandle* file) { return file->f ? u64(std::ftell(file->f)) : file->pos; }
 bool FileSeek(FileHandle* file, s64 offset, FileSeekOrigin origin) {
+    if (!file->f) {
+        const s64 base = origin == FileSeekOrigin::Start ? 0 : origin == FileSeekOrigin::Current ? s64(file->pos) : s64(ntr::vnand::size());
+        if (base + offset < 0) return false;
+        file->pos = u64(base + offset);
+        return true;
+    }
     int o = origin == FileSeekOrigin::Start ? SEEK_SET : origin == FileSeekOrigin::Current ? SEEK_CUR : SEEK_END;
     return std::fseek(file->f, long(offset), o) == 0;
 }
-void FileRewind(FileHandle* file) { std::rewind(file->f); }
-u64 FileRead(void* data, u64 size, u64 count, FileHandle* file) { return std::fread(data, size_t(size), size_t(count), file->f); }
-bool FileFlush(FileHandle* file) { return std::fflush(file->f) == 0; }
+void FileRewind(FileHandle* file) {
+    if (file->f) std::rewind(file->f);
+    else file->pos = 0;
+}
+u64 FileRead(void* data, u64 size, u64 count, FileHandle* file) {
+    if (!file->f) {
+        const u64 total = ntr::vnand::size();
+        if (!size || file->pos >= total) return 0;
+        const u64 n = std::min(count, (total - file->pos) / size);
+        ntr::vnand::read(file->pos, static_cast<uint8_t*>(data), n * size);
+        file->pos += n * size;
+        return n;
+    }
+    return std::fread(data, size_t(size), size_t(count), file->f);
+}
+bool FileFlush(FileHandle* file) { return !file->f || std::fflush(file->f) == 0; }
 u64 FileWrite(const void* data, u64 size, u64 count, FileHandle* file) {
+    if (!file->f) {
+        ntr::vnand::write(file->pos, static_cast<const uint8_t*>(data), size * count);
+        file->pos += size * count;
+        return count;
+    }
     return std::fwrite(data, size_t(size), size_t(count), file->f);
 }
 u64 FileWriteFormatted(FileHandle* file, const char* fmt, ...) {
+    if (!file->f) return 0;
     va_list ap;
     va_start(ap, fmt);
     int n = std::vfprintf(file->f, fmt, ap);
@@ -93,6 +122,7 @@ u64 FileWriteFormatted(FileHandle* file, const char* fmt, ...) {
     return n < 0 ? 0 : u64(n);
 }
 u64 FileLength(FileHandle* file) {
+    if (!file->f) return ntr::vnand::size();
     long pos = std::ftell(file->f);
     std::fseek(file->f, 0, SEEK_END);
     long len = std::ftell(file->f);

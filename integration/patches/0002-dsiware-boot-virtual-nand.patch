@@ -1,0 +1,152 @@
+From 21408e4b6450ef5c5ee2dbc96905dfacddaca360 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 4 Dec 2026 14:05:31 +0000
+Subject: [PATCH] KQ9E boots to the title/attract screen on ntr
+
+- runtime: virtual DSi NAND (vnand.cpp, served through melonDS's file layer with
+  a no$gba footer; boot area unencrypted so melonDS's boot2 load is empty);
+  public.sav as the host save; DSiWare launch state melonDS's direct boot lacks
+  (dsiware_boot.cpp: SD/MMC device list, TWL settings, boot type 3, SCFG_EXT7
+  SD/MMC access); NDMA in the scheduler; debug switches (NTR_ARM7_PC,
+  NTR_SWI7_LOG, NTR_DMA_LOG, NTR_VNAND_LOG)
+- melonDS: keep an already-decrypted secure area; NTR_ARM7_RING debug trace
+- recompiler: inline shared epilogues reached by tail branches (hand-written
+  Thumb code that ends several functions with one pop {pc})
+- kq9e: function list merges function-pointer targets (not jump-table cases or
+  thread resume points) and arm9i pointers; no size cap; headless --profile,
+  --trace-calls; KQ9E_TRACE_ENTRY option
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UX6hAu3rxPzr1xrRp89ydQ
+---
+ kq9e/CMakeLists.txt     |  4 ++++
+ runtime/CMakeLists.txt  |  3 +++
+ runtime/src/runtime.cpp | 33 ++++++++++++++++++++++++++++++++-
+ 3 files changed, 39 insertions(+), 1 deletion(-)
+
+diff --git a/kq9e/CMakeLists.txt b/kq9e/CMakeLists.txt
+index b9435ad..c2eaaea 100644
+--- a/kq9e/CMakeLists.txt
++++ b/kq9e/CMakeLists.txt
+@@ -35,6 +35,10 @@ if(KQ9E_ROM)
+     target_compile_options(kq9e_game PRIVATE -w -ffreestanding -fno-stack-protector -O1)
+     target_link_options(kq9e_game PRIVATE -nostdlib)
+   endif()
++  option(KQ9E_TRACE_ENTRY "Record every recompiled function entry (slow; for --profile and crash reports)" OFF)
++  if(KQ9E_TRACE_ENTRY)
++    target_compile_definitions(kq9e_game PRIVATE NTR_TRACE_ENTRY)
++  endif()
+ endif()
+ 
+ # Headless test runner.
+diff --git a/runtime/CMakeLists.txt b/runtime/CMakeLists.txt
+index f5a0755..5d85195 100644
+--- a/runtime/CMakeLists.txt
++++ b/runtime/CMakeLists.txt
+@@ -3,6 +3,9 @@ add_library(ntr_runtime STATIC
+   src/runtime.cpp
+   src/swi.cpp
+   src/dsi_swi.cpp
++  src/vnand.cpp
++  src/dsiware_boot.cpp
++  src/third_party_aes/aes.c
+   src/nitro.cpp
+   src/fiber.cpp
+   src/gl_between.cpp
+diff --git a/runtime/src/runtime.cpp b/runtime/src/runtime.cpp
+index 19dedee..35fc518 100644
+--- a/runtime/src/runtime.cpp
++++ b/runtime/src/runtime.cpp
+@@ -11,7 +11,10 @@
+ #include <cstring>
+ 
+ #include "Args.h"
++#include "DSi_NAND.h"
+ #include "dsi_swi.hpp"
++#include "dsiware_boot.hpp"
++#include "vnand.hpp"
+ #include "GPU.h"
+ #include "GPU_OpenGL.h"
+ #include "GPU_Soft.h"
+@@ -136,9 +139,21 @@ RuntimeImpl::RuntimeImpl(std::vector<uint8_t> rom, const GameCode& code, Host& h
+         ap.UpdateChecksum();
+         args.Firmware.UpdateChecksums();
+     }
++    // DSiWare: the title lives on the console's NAND (its files and public.sav are read from there), so it gets a
++    // virtual one built around the ROM (vnand.cpp); the save is public.sav instead of cartridge save memory.
++    const bool dsiware = vnand::init(rom, options.save_data);
++    if (dsiware) {
++        const melonDS::DSi_NAND::DSiKey no_es_key{};  // only for installing titles (ES), which never happens here
++        args.NANDImage.emplace(
++            melonDS::Platform::OpenFile(vnand::kVirtualNandPath, melonDS::Platform::FileMode::ReadWrite), no_es_key);
++        if (!*args.NANDImage) fatal("virtual NAND could not be opened");
++    }
+     nds = std::make_unique<RecompNDS>(std::move(args), this);
+     nds->ARM7.SWIHook = [](melonDS::ARM* arm, u32 num, void* ud) -> bool {
+         auto* n = static_cast<RecompNDS*>(ud);
++        if (static const bool trace = std::getenv("NTR_SWI7_LOG") != nullptr; trace)
++            log("ARM7 SWI %02x at %08x r0 %08x r1 %08x r2 %08x r3 %08x lr %08x\n", num, arm->R[15], arm->R[0], arm->R[1],
++                arm->R[2], arm->R[3], arm->R[14]);
+         u32 r[4] = {arm->R[0], arm->R[1], arm->R[2], arm->R[3]};
+         bool handled;
+         if (num == 0x1B) {
+@@ -154,7 +169,7 @@ RuntimeImpl::RuntimeImpl(std::vector<uint8_t> rom, const GameCode& code, Host& h
+     nds->ARM7.SWIHookUserdata = nds.get();
+ 
+     melonDS::NDSCart::NDSCartArgs cart_args;
+-    if (!options.save_data.empty()) {
++    if (!options.save_data.empty() && !dsiware) {
+         cart_args.SRAMLength = u32(options.save_data.size());
+         cart_args.SRAM = std::make_unique<u8[]>(options.save_data.size());
+         std::memcpy(cart_args.SRAM.get(), options.save_data.data(), options.save_data.size());
+@@ -165,6 +180,7 @@ RuntimeImpl::RuntimeImpl(std::vector<uint8_t> rom, const GameCode& code, Host& h
+     nds->Reset();
+     apply_cpu_speed(options.cpu_speed);
+     nds->melonDS::NDS::SetupDirectBoot("game.nds");  // runs DSi::SetupDirectBoot() through the virtual
++    if (dsiware) setup_dsiware_boot(*nds, rom);
+     nds->Start();
+     apply_video(options.video);
+     if ((options.gx_probe || options.gx_check || options.gx_dump_at_frame) && !gx_) gx_ = std::make_unique<gx::Streams>(nds->GPU.GPU3D);
+@@ -274,6 +290,9 @@ u32 RuntimeImpl::bus_read8(u32 a) {
+ }
+ void RuntimeImpl::bus_write32(u32 a, u32 v) {
+     if (options.trace_files && (a & ~0xFu) == 0x040001A0u) trace_cart_write(a, v, 4);
++    if (static const bool dma_log = std::getenv("NTR_DMA_LOG") != nullptr; dma_log && a >= 0x040000B0 && a < 0x040000E0)
++        log("frame %llu: DMA%u %s = %08x\n", (unsigned long long)frames_, (a - 0x040000B0) / 12,
++            ((a - 0x040000B0) % 12) == 0 ? "SAD" : ((a - 0x040000B0) % 12) == 4 ? "DAD" : "CNT", v);
+     nds->ARM9Timestamp = u64(cpu.cycles);
+     nds->ARM9Write32(a, v);
+     sync_after_io(a);
+@@ -340,6 +359,7 @@ void RuntimeImpl::advance() {
+         } else if (n.CPUStop & melonDS::CPUStop_DMA9) {
+             for (int i = 0; i < 4; i++)
+                 if (!(n.CPUStop & melonDS::CPUStop_GXStall)) r.dma(i).Run();
++            r.RunNDMAs(0);  // DSi NDMA (as melonDS's RunFrame does on DSi)
+         }
+         n.RunTimers(0);
+         n.GPU.GPU3D.Run();
+@@ -350,6 +370,7 @@ void RuntimeImpl::advance() {
+             n.ARM7Target = target;
+             if (n.CPUStop & melonDS::CPUStop_DMA7) {
+                 for (int i = 4; i < 8; i++) r.dma(i).Run();
++                r.RunNDMAs(1);
+             } else {
+                 n.ARM7.Execute<CPUExecuteMode::Interpreter>();
+             }
+@@ -419,6 +440,16 @@ void RuntimeImpl::end_frame() {
+         const uint64_t clock[2] = {uint64_t(cpu.cycles), frames_};
+         frame.state_hash = ntr::hash64(clock, sizeof clock, h);
+     }
++    if (static const bool arm7_pc = std::getenv("NTR_ARM7_PC") != nullptr; arm7_pc && (frames_ < 20 || frames_ % 60 == 0)) {
++        auto& a7 = nds->ARM7;
++        log("frame %llu: ARM7 pc %08x lr %08x sp %08x cpsr %08x r0 %08x r1 %08x | ARM9 IME %x IE %08x IF %08x | ARM7 IME %x IE %08x IF %08x\n",
++            (unsigned long long)frames_, a7.R[15], a7.R[14], a7.R[13], a7.CPSR, a7.R[0], a7.R[1], nds->IME[0], nds->IE[0],
++            nds->IF[0], nds->IME[1], nds->IE[1], nds->IF[1]);
++    }
++    if (vnand::save_dirty()) {
++        const std::vector<uint8_t> save = vnand::take_save();
++        host.on_save(save.data(), save.size());
++    }
+     if (!host.on_frame(frame)) {
+         quit_ = true;
+         fiber_switch(fibers_[current_fiber_].fiber, root_fiber_);
