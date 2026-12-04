@@ -73,7 +73,7 @@ public:
             out_ += "    ntr_unimplemented(c, " + hexc(fn_.entry) + ");\n}\n\n";
             return out_;
         }
-        out_ += "    const uint32_t entry_lr = R(14);\n    (void)entry_lr;\n    NTR_ENTER(" + hexc(fn_.entry | (fn_.thumb ? 1u : 0u)) + ");\n    POLL();\n";
+        out_ += "    uint32_t entry_lr = R(14);\n    if (c->tail_lr) { entry_lr = c->tail_lr; c->tail_lr = 0; }\n    (void)entry_lr;\n    NTR_SP_ENTRY();\n    NTR_ENTER(" + hexc(fn_.entry | (fn_.thumb ? 1u : 0u)) + ");\n    POLL();\n";
         if (!fn_.hook_before.empty()) out_ += "    " + fn_.hook_before + "(c);\n";
         if (!fn_.hook_instead.empty()) out_ += "    if (" + fn_.hook_instead + "(c)) return;\n";
         for (const std::string& w : fn_.warnings) out_ += "    /* warning: " + w + " */\n";
@@ -176,7 +176,8 @@ private:
     std::string call(uint32_t target, bool thumb) {
         auto tm = static_target_module(prog_, fn_.module, target);
         if (tm) {
-            if (const Function* f = an_.find(*tm, target); f && f->thumb == thumb) return f->c_name() + "(c);";
+            if (const Function* f = an_.find(*tm, target); f && f->thumb == thumb)
+                return "NTR_SP_CALL(" + f->c_name() + ", " + hexc(cur_->addr) + ");";
         }
         return fmt("ntr_call(c, %s);", hexc(target | (thumb ? 1 : 0)).c_str());
     }
@@ -185,7 +186,7 @@ private:
     std::string indirect_jump(const std::string& t_expr, bool interwork) {
         std::string s = "{ uint32_t t = " + t_expr + "; ";
         if (!interwork) s += fn_.thumb ? "t |= 1u; " : "t &= ~3u; ";
-        s += "if (t == entry_lr) return; ntr_jump(c, t, " + hexc(cur_->addr) + ", entry_lr); return; }";
+        s += "if (t == entry_lr) { NTR_SP_CHECK(" + hexc(fn_.entry | (fn_.thumb ? 1u : 0u)) + "); return; } ntr_jump(c, t, " + hexc(cur_->addr) + ", entry_lr); return; }";
         return s;
     }
 
@@ -698,6 +699,14 @@ private:
                 if (auto k = known_.find(int(rm)); k != known_.end() && rm != 14)
                     return fmt("R(14) = %s; ", hexc((a + 2) | 1).c_str()) + call(k->second & ~1u, k->second & 1);
                 return fmt("{ uint32_t t = %s; R(14) = %s; ntr_call(c, t); }", m.c_str(), hexc((a + 2) | 1).c_str());
+            }
+            // BX after `mov lr, rN` holding the address after it: a call (analysis marked it).
+            if (cur_->flow == Flow::IndirectCall) {
+                // Continue at the return address (past a padding halfword if there is one).
+                const std::string cont = cur_->target == a + 4 ? fmt(" goto L_%08x;", a + 4) : "";
+                if (auto k = known_.find(int(rm)); k != known_.end() && rm != 14)
+                    return call(k->second & ~1u, k->second & 1) + cont;
+                return fmt("{ uint32_t t = %s; ntr_call(c, t); }", m.c_str()) + cont;
             }
             // BX: a constant target loaded from a literal pool is a static tail call (thunks).
             if (auto k = known_.find(int(rm)); k != known_.end() && rm != 14) return tail_call(k->second & ~1u, k->second & 1);

@@ -37,6 +37,9 @@ struct NtrCpu {
     uint8_t* const* read_pages;  /* host pointer per 4 KiB guest page, NULL = slow path */
     uint8_t* const* write_pages;
     void* runtime;
+    /* Set by the runtime for a function entered through an indirect tail jump: the return address the jumping
+     * function was entered with (its own return is what the target performs). 0 = use LR. */
+    uint32_t tail_lr;
 };
 
 /* One entry per recompiled function. `addr` has bit 0 set for Thumb functions. */
@@ -95,7 +98,9 @@ typedef struct NtrOverlayInfo {
     X(void, bad_jump, (NtrCpu* c, uint32_t pc, uint32_t target)) \
     X(void, unimplemented, (NtrCpu* c, uint32_t addr)) \
     /* debug builds of the generated code (NTR_TRACE_ENTRY) record every function entry for the fatal error report */ \
-    X(void, trace_enter, (NtrCpu* c, uint32_t addr))
+    X(void, trace_enter, (NtrCpu* c, uint32_t addr)) \
+    /* debug builds (NTR_TRACE_SP): a function returned with SP different from its entry SP */ \
+    X(void, sp_mismatch, (NtrCpu* c, uint32_t fn, uint32_t entry_sp))
 
 typedef struct NtrHostApi {
     uint32_t abi;  /* NTR_ABI_VERSION */
@@ -131,6 +136,7 @@ extern NtrHostApi ntr_host;
 #define ntr_write8_slow (ntr_host.write8_slow)
 #define ntr_call (ntr_host.call)
 #define ntr_jump (ntr_host.jump)
+#define ntr_sp_mismatch (ntr_host.sp_mismatch)
 #define ntr_swi (ntr_host.swi)
 #define ntr_poll (ntr_host.poll)
 #define ntr_get_spsr (ntr_host.get_spsr)
@@ -162,6 +168,17 @@ void ntr_fill_host_api(NtrHostApi* api);
 #define NTR_ENTER(a) ntr_trace_enter(c, a)
 #else
 #define NTR_ENTER(a) ((void)0)
+#endif
+
+/* Debug (module built with NTR_TRACE_SP): report functions that return with SP different from entry. */
+#ifdef NTR_TRACE_SP
+#define NTR_SP_ENTRY() const uint32_t ntr_entry_sp = R(13)
+#define NTR_SP_CHECK(f) do { if (R(13) != ntr_entry_sp) ntr_sp_mismatch(c, (f), ntr_entry_sp); } while (0)
+#define NTR_SP_CALL(fn, site) do { const uint32_t ntr_sp0 = R(13); fn(c); if (R(13) != ntr_sp0) ntr_sp_mismatch(c, 0x80000000u | (site), ntr_sp0); } while (0)
+#else
+#define NTR_SP_ENTRY() ((void)0)
+#define NTR_SP_CHECK(f) ((void)0)
+#define NTR_SP_CALL(fn, site) fn(c)
 #endif
 #define POLL() do { if (c->cycles >= c->next_event) ntr_poll(c); } while (0)
 

@@ -135,6 +135,32 @@ struct Builder {
                     if (m->contains(t, 4)) add_function(module, t, false);
                 }
             }
+            // Thumb hand-made call: `ldr rN, =ret|1` ... `mov lr, rN` then `bx rM`, where ret is the instruction after
+            // the BX (KQ9E's GBA-derived engine code). Execution comes back to the next instruction.
+            if (thumb && in.flow == Flow::IndirectJump && (in.op & 0xFF87) == 0x4700 && a >= m->base + 8) {
+                // mov lr, rN (rN a low register) within the last few instructions (literal loads may sit between).
+                uint32_t mov = 0, mov_at = 0;
+                for (uint32_t b = a - 2; b + 8 >= a && b >= m->base; b -= 2) {
+                    const uint32_t op = m->read16(b);
+                    if ((op & 0xFFC7) == 0x4686) { mov = op; mov_at = b; break; }
+                    if ((op & 0xF800) != 0x4800) break;  // only ldr rX, [pc, #imm] in between
+                }
+                if (mov) {
+                    const uint32_t rn = (mov >> 3) & 7;
+                    for (uint32_t b = mov_at - 2; b >= m->base && b + 16 >= mov_at; b -= 2) {
+                        const uint32_t op = m->read16(b);
+                        if ((op & 0xFF00) != (0x4800u | (rn << 8))) continue;  // ldr rN, [pc, #imm]
+                        const uint32_t lit = ((b + 4) & ~3u) + (op & 0xFF) * 4;
+                        // Return address: the next instruction, possibly after a zero padding halfword.
+                        const uint32_t ret = m->read16(a + 2) == 0 ? a + 4 : a + 2;
+                        if (m->contains(lit, 4) && (m->read32(lit) == ((a + 2) | 1) || m->read32(lit) == (ret | 1))) {
+                            in.flow = Flow::IndirectCall;
+                            in.target = m->read32(lit) & ~1u;  // where execution continues
+                        }
+                        break;
+                    }
+                }
+            }
             // Unbounded `add pc, pc, rX, lsl #2`: a computed jump into straight-line code (the unrolled loops of
             // the mwcc division helpers). Any later word of the function is a possible target.
             if (!thumb && in.flow == Flow::IndirectJump && (in.op & 0x0FFFFFF0) == 0x008FF100) {
@@ -171,6 +197,11 @@ struct Builder {
                 break;
             }
             if (in.falls_through()) work.push_back(a + in.size);
+            // Hand-made Thumb call whose return skips a padding halfword: continue there too.
+            if (thumb && in.flow == Flow::IndirectCall && (in.op & 0xFF87) == 0x4700 && in.target == a + 4) {
+                labels.insert(a + 4);
+                work.push_back(a + 4);
+            }
         }
 
         // A fallthrough that is not the next emitted instruction needs a label.
