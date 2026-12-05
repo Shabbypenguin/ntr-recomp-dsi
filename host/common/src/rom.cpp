@@ -149,10 +149,20 @@ std::optional<NitroFile> Rom::find_file(std::string_view path) const {
 }
 
 Arm9Image Rom::load_arm9() const {
+    return load_static(header_.arm9_rom_offset, header_.arm9_size, header_.arm9_ram_addr, header_.arm9_entry, "ARM9");
+}
+
+Arm9Image Rom::load_arm7() const {
+    return load_static(header_.arm7_rom_offset, header_.arm7_size, header_.arm7_ram_addr, header_.arm7_entry, "ARM7");
+}
+
+// The ARM9 and ARM7 binaries share the SDK's layout: module params (found by the "nitrocode" pair), an optional
+// BLZ-compressed static part, and autoload blocks copied to their run addresses by the startup code.
+Arm9Image Rom::load_static(uint32_t rom_offset, uint32_t size, uint32_t ram_addr, uint32_t entry, const char* what) const {
     Arm9Image img;
-    img.ram_addr = header_.arm9_ram_addr;
-    img.entry = header_.arm9_entry;
-    auto raw = slice(header_.arm9_rom_offset, header_.arm9_size);
+    img.ram_addr = ram_addr;
+    img.entry = entry;
+    auto raw = slice(rom_offset, size);
 
     // Locate the module params by the "nitrocode" pair that follows them.
     const size_t search_end = std::min<size_t>(raw.size(), 0x4000);
@@ -163,7 +173,7 @@ Arm9Image Rom::load_arm9() const {
             break;
         }
     }
-    if (!found) throw RomError("ARM9 module params not found");
+    if (!found) throw RomError(std::string(what) + " module params not found");
     Arm9ModuleParams& p = img.params;
     p.offset = uint32_t(found);
     p.autoload_list = rd32(raw, found + 0x00);
@@ -176,7 +186,7 @@ Arm9Image Rom::load_arm9() const {
 
     if (p.compressed_static_end) {
         uint32_t clen = p.compressed_static_end - img.ram_addr;
-        if (clen > raw.size()) throw RomError("ARM9 compressed size exceeds binary");
+        if (clen > raw.size()) throw RomError(std::string(what) + " compressed size exceeds binary");
         img.static_image = blz_decompress(raw.first(clen));
         img.static_image.insert(img.static_image.end(), raw.begin() + clen, raw.end());
     } else {
@@ -187,7 +197,7 @@ Arm9Image Rom::load_arm9() const {
         return addr >= img.ram_addr && uint64_t(addr - img.ram_addr) + size <= img.static_image.size();
     };
     if (!in_image(p.autoload_list, p.autoload_list_end - p.autoload_list))
-        throw RomError("ARM9 autoload list outside image");
+        throw RomError(std::string(what) + " autoload list outside image");
 
     // TWL SDK (DSi-enhanced/exclusive titles, header unit code bit 1) lists autoloads as 16-byte entries
     // {run address, size, static initialiser list, bss size}; NitroSDK as 12-byte {run address, size, bss size}.
@@ -200,7 +210,7 @@ Arm9Image Rom::load_arm9() const {
         a.run_addr = rd32(img.static_image, off);
         a.size = rd32(img.static_image, off + 4);
         a.bss_size = rd32(img.static_image, off + (twl ? 12 : 8));
-        if (!in_image(data_addr, a.size)) throw RomError("ARM9 autoload data outside image");
+        if (!in_image(data_addr, a.size)) throw RomError(std::string(what) + " autoload data outside image");
         auto src = img.static_image.begin() + (data_addr - img.ram_addr);
         a.data.assign(src, src + a.size);
         data_addr += a.size;

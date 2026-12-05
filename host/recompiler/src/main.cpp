@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -74,7 +75,9 @@ int main(int argc, char** argv) {
             if (!allow_unknown) return 1;
         }
 
-        recomp::Program program = recomp::load_program(rom);
+        // The ARM7's code too when the game's config seeds it (arm7.txt).
+        const bool arm7 = std::filesystem::exists(std::filesystem::path(config_dir) / "arm7.txt");
+        recomp::Program program = recomp::load_program(rom, arm7);
         recomp::load_regions(program, config_dir);
         program.config = recomp::load_config(program, config_dir);
         recomp::Analysis analysis = recomp::analyze(program);

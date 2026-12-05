@@ -20,6 +20,11 @@ constexpr int kModItcm = 1;
 constexpr int kModDtcm = 2;
 constexpr int kModArm7 = 3;
 constexpr int kModArm9i = 4;  // DSi: the TWL-only ARM9 binary (header 0x1C0), loaded beside main at boot
+// ARM7 (ARMv4T; Module::v4): kModArm7 is the ARM7 binary's autoload (its main code), kModArm7Static the part that stays
+// at the load address (startup), kModArm7iBase + n the DSi ARM7i binary's blocks.
+constexpr int kModArm7Static = 5;
+constexpr int kModArm7iBase = 6;  // .. 9
+inline bool is_arm7(int module) { return module == kModArm7 || (module >= kModArm7Static && module < kModArm7iBase + 4); }
 constexpr int kModOverlayBase = 100;
 // Code regions (regions.txt): code carried inside an overlay and copied elsewhere (ITCM) at run time. They are
 // overlay-like for the runtime, which tells them apart from what else lives at that address by probe words.
@@ -35,6 +40,7 @@ struct Module {
     uint32_t base = 0;
     int parent = -1;   // regions: the module that carries the code and calls into it
     bool interpret = false;  // regions: not recompiled; the runtime interprets it while it is resident
+    bool v4 = false;  // ARM7 (ARMv4T): loading the PC (LDR, LDM, Thumb POP) does not switch ARM/Thumb, only BX does
     std::vector<uint8_t> data;
 
     uint32_t end() const { return base + uint32_t(data.size()); }
@@ -77,8 +83,9 @@ struct Program {
     const Module* module_by_name(const std::string& name) const;
 };
 
-// Build the module list from a ROM: ARM9 static ("main"), autoloads ("itcm"/"dtcm") and all ARM9 overlays.
-Program load_program(const ntr::Rom& rom);
+// Build the module list from a ROM: ARM9 static ("main"), autoloads ("itcm"/"dtcm") and all ARM9 overlays; with arm7,
+// also the ARM7's code (its static part and autoload, and on DSi titles the ARM7i blocks).
+Program load_program(const ntr::Rom& rom, bool arm7 = false);
 // Add the code regions listed in regions.txt (optional) as modules.
 void load_regions(Program& program, const std::filesystem::path& dir);
 // Load functions.txt and hooks.txt from a per-game config directory.

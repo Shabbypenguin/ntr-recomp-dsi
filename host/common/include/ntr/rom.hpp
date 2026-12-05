@@ -118,10 +118,13 @@ public:
     std::optional<NitroFile> find_file(std::string_view path) const;
 
     Arm9Image load_arm9() const;
+    Arm9Image load_arm7() const;  // same layout (module params, autoloads)
     Overlay load_overlay9(uint32_t index) const;
     std::span<const uint8_t> arm7_binary() const;
 
 private:
+    Arm9Image load_static(uint32_t rom_offset, uint32_t size, uint32_t ram_addr, uint32_t entry, const char* what) const;
+
     void parse();
     void parse_fnt(uint32_t dir_id, const std::string& prefix, int depth);
     uint32_t u32(uint32_t off) const;

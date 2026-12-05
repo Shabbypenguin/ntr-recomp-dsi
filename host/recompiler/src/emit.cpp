@@ -481,7 +481,7 @@ private:
             else v = "(uint32_t)(int32_t)(int16_t)ntr_rd16(c, ea)";
             b += "uint32_t v = " + v + "; ";
             if (wb) b += fmt("R(%u) = moved; ", rn);
-            if (rd == 15) b += indirect_jump("v", true) + " ";
+            if (rd == 15) b += indirect_jump("v", !mod_.v4) + " ";
             else b += fmt("R(%u) = v; ", rd);
         } else if (sh == 1) {  // STRH
             b += fmt("ntr_wr16(c, ea, %s); ", reg(rd, a + 12).c_str());
@@ -508,7 +508,7 @@ private:
             uint32_t ea = a + 8 + (u ? (op & 0xFFF) : uint32_t(-int32_t(op & 0xFFF)));
             if (mod_.contains(ea, 4) && !(ea & 3)) {
                 uint32_t v = mod_.read32(ea);
-                if (rd == 15) return indirect_jump(hexc(v), true);
+                if (rd == 15) return indirect_jump(hexc(v), !mod_.v4);
                 return fmt("R(%u) = %s;", rd, hexc(v).c_str());
             }
         }
@@ -518,7 +518,7 @@ private:
         if (l) {
             b += std::string("uint32_t v = ") + (byte ? "ntr_rd8(c, ea)" : "ntr_ldr(c, ea)") + "; ";
             if (wb) b += fmt("R(%u) = moved; ", rn);
-            if (rd == 15) b += indirect_jump("v", true) + " ";
+            if (rd == 15) b += indirect_jump("v", !mod_.v4) + " ";
             else b += fmt("R(%u) = v; ", rd);
         } else {
             b += std::string(byte ? "ntr_wr8" : "ntr_wr32") + "(c, ea, " + reg(rd, a + 12) + "); ";
@@ -553,7 +553,7 @@ private:
             }
             if (list & 0x8000) {
                 if (s) b += "ntr_exception_return(c, pcv); return; ";
-                else b += indirect_jump("pcv", true) + " ";
+                else b += indirect_jump("pcv", !mod_.v4) + " ";
             }
         } else {
             for (int i = 0; i < 16; i++) {
@@ -740,7 +740,7 @@ private:
         for (int i = 0; i < 8; i++)
             if (list & (1u << i)) b += fmt("R(%d) = ntr_rd32(c, ea); ea += 4; ", i);
         if (extra) {
-            b += "{ uint32_t pcv = ntr_rd32(c, ea); R(13) = ea + 4; " + indirect_jump("pcv", true) + " } ";
+            b += "{ uint32_t pcv = ntr_rd32(c, ea); R(13) = ea + 4; " + indirect_jump("pcv", !mod_.v4) + " } ";
         } else {
             b += "R(13) = ea; ";
         }

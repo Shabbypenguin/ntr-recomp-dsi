@@ -69,7 +69,10 @@ typedef struct NtrOverlayInfo {
 #define NTR_MODULE_MAIN 0
 #define NTR_MODULE_ITCM 1
 #define NTR_MODULE_DTCM 2
-#define NTR_MODULE_ARM7 3
+#define NTR_MODULE_ARM7 3          /* the ARM7's code (ARMv4T): 3, and 5..9 (startup, DSi ARM7i blocks) */
+#define NTR_MODULE_ARM7_STATIC 5
+#define NTR_MODULE_ARM7I(n) (6 + (n))
+#define NTR_MODULE_IS_ARM7(m) ((m) == 3 || ((m) >= 5 && (m) <= 9))
 #define NTR_MODULE_OVERLAY(n) (100 + (n))
 
 /* ---- the game module ----

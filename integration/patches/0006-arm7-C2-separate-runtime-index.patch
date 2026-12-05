@@ -1,0 +1,56 @@
+From 156c92e56d19770eea2fb25161fb33d03254f559 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 5 Dec 2026 17:35:21 +0000
+Subject: [PATCH] ARM7 recompile C2: ARMv4T modules (no interworking PC loads),
+ ARM7/ARM7i code from the ROM, seeds tool, separate runtime index
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UX6hAu3rxPzr1xrRp89ydQ
+---
+ kq9e/CMakeLists.txt              | 2 +-
+ runtime/src/runtime.cpp          | 6 +++++-
+ runtime/src/runtime_internal.hpp | 1 +
+ 3 files changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/kq9e/CMakeLists.txt b/kq9e/CMakeLists.txt
+index b1b5d55..7007c5c 100644
+--- a/kq9e/CMakeLists.txt
++++ b/kq9e/CMakeLists.txt
+@@ -19,7 +19,7 @@ if(KQ9E_ROM)
+     OUTPUT ${KQ9E_GEN_SOURCES} ${KQ9E_GEN_DIR}/funcs.h
+     COMMAND ntr-recomp --allow-unknown-rom --rom "${KQ9E_ROM}" --config "${KQ9E_CONFIG}" --out "${KQ9E_GEN_DIR}"
+             --report "${CMAKE_BINARY_DIR}/kq9e_recomp_report.txt"
+-    DEPENDS ntr-recomp ${KQ9E_CONFIG}/functions.txt ${KQ9E_CONFIG}/labels.txt ${KQ9E_CONFIG}/hooks.txt ${KQ9E_CONFIG}/regions.txt "${KQ9E_ROM}"
++    DEPENDS ntr-recomp ${KQ9E_CONFIG}/functions.txt ${KQ9E_CONFIG}/arm7.txt ${KQ9E_CONFIG}/labels.txt ${KQ9E_CONFIG}/hooks.txt ${KQ9E_CONFIG}/regions.txt "${KQ9E_ROM}"
+     COMMENT "Recompiling Four Swords from your ROM"
+     VERBATIM)
+   add_library(kq9e_game MODULE ${KQ9E_GEN_SOURCES})
+diff --git a/runtime/src/runtime.cpp b/runtime/src/runtime.cpp
+index e7d8a9f..6c1264b 100644
+--- a/runtime/src/runtime.cpp
++++ b/runtime/src/runtime.cpp
+@@ -250,7 +250,11 @@ RuntimeImpl::~RuntimeImpl() {
+ }
+ 
+ void RuntimeImpl::build_function_index(const GameCode& code) {
+-    for (size_t i = 0; i < code.function_count; i++) functions_[code.functions[i].addr].push_back(&code.functions[i]);
++    // The ARM7's functions in their own index: the two CPUs see different memory at some addresses.
++    for (size_t i = 0; i < code.function_count; i++) {
++        const NtrFuncEntry& f = code.functions[i];
++        (NTR_MODULE_IS_ARM7(f.module) ? functions7_ : functions_)[f.addr].push_back(&f);
++    }
+     for (size_t i = 0; i < code.overlay_count; i++) {
+         const NtrOverlayInfo& ov = code.overlays[i];
+         if (ov.id >= overlays_by_id_.size()) overlays_by_id_.resize(ov.id + 1, nullptr);
+diff --git a/runtime/src/runtime_internal.hpp b/runtime/src/runtime_internal.hpp
+index 06e0162..1b05b18 100644
+--- a/runtime/src/runtime_internal.hpp
++++ b/runtime/src/runtime_internal.hpp
+@@ -197,6 +197,7 @@ private:
+     bool pages_mapped_ = false;
+     std::array<uintptr_t, 5> pages_key_{};
+     std::unordered_map<u32, std::vector<const NtrFuncEntry*>> functions_;
++    std::unordered_map<u32, std::vector<const NtrFuncEntry*>> functions7_;  // the ARM7's (docs/ARM7.md)
+     std::vector<const NtrOverlayInfo*> overlays_by_id_;
+     std::vector<const NtrOverlayInfo*> interpreted_;
+     std::unordered_map<u32, const NtrFuncEntry*> call_cache_;

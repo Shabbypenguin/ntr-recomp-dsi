@@ -10,7 +10,17 @@ namespace recomp {
 
 std::string Function::c_name() const {
     char buf[64];
-    const char* mod = module == kModMain ? "main" : module == kModItcm ? "itcm" : module == kModDtcm ? "dtcm" : module == kModArm9i ? "arm9i" : nullptr;
+    const char* mod = module == kModMain    ? "main"
+                      : module == kModItcm  ? "itcm"
+                      : module == kModDtcm  ? "dtcm"
+                      : module == kModArm9i ? "arm9i"
+                      : module == kModArm7  ? "arm7"
+                      : module == kModArm7Static ? "arm7s"
+                      : module == kModArm7iBase     ? "arm7i0"
+                      : module == kModArm7iBase + 1 ? "arm7i1"
+                      : module == kModArm7iBase + 2 ? "arm7i2"
+                      : module == kModArm7iBase + 3 ? "arm7i3"
+                                                    : nullptr;
     if (mod)
         std::snprintf(buf, sizeof buf, "fn_%s_%08x", mod, entry);
     else if (is_region(module))
@@ -41,8 +51,10 @@ std::optional<int> static_target_module(const Program& program, int from_module,
         const Module* p = program.find_module(from->parent);
         if (p && p->contains(addr)) return p->id;
     }
+    // (never into the other CPU's code: the ARM9 and the ARM7 see different memory at some addresses)
+    const bool v4 = from && from->v4;
     for (const Module& m : program.modules) {
-        if (is_overlay(m.id) || !m.contains(addr)) continue;
+        if (is_overlay(m.id) || !m.contains(addr) || m.v4 != v4) continue;
         return m.id;
     }
     return std::nullopt;

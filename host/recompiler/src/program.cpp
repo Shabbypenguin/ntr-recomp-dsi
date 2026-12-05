@@ -2,6 +2,7 @@
 #include <cstring>
 #include <fstream>
 #include <sstream>
+#include <span>
 #include <stdexcept>
 
 #include "ntr/rom.hpp"
@@ -35,7 +36,37 @@ const Module* Program::module_by_name(const std::string& name) const {
     return nullptr;
 }
 
-Program load_program(const ntr::Rom& rom) {
+// DSi binaries (ARM9i, ARM7i: header 0x1C0 / 0x1D0 {rom offset, -, ram address, size}, modcrypt already removed): a
+// 4-byte header, the blocks' data back to back, then one 16-byte TWL autoload entry {run address, size, static
+// initialisers, bss size} per block at the very end. The entry count is the one that makes the sizes add up.
+static std::vector<std::pair<uint32_t, std::vector<uint8_t>>> twl_blocks(std::span<const uint8_t> raw, size_t hdr) {
+    std::vector<std::pair<uint32_t, std::vector<uint8_t>>> out;
+    if (raw.size() < hdr + 16) return out;
+    auto rd = [&](size_t o) { return uint32_t(raw[o]) | uint32_t(raw[o + 1]) << 8 | uint32_t(raw[o + 2]) << 16 | uint32_t(raw[o + 3]) << 24; };
+    const uint32_t off = rd(hdr), size = rd(hdr + 12);
+    if (size < 0x14 || uint64_t(off) + size > raw.size()) return out;
+    for (uint32_t n = 1; n <= 4 && 4 + 16 * n <= size; n++) {
+        uint64_t total = 4 + 16 * n;
+        const uint32_t list = off + size - 16 * n;
+        bool ok = true;
+        for (uint32_t i = 0; i < n && ok; i++) {
+            const uint32_t run = rd(list + 16 * i), sz = rd(list + 16 * i + 4);
+            total += sz;
+            ok = run >= 0x01000000 && run < 0x04000000 && sz < size;
+        }
+        if (!ok || total != size) continue;
+        uint32_t data = off + 4;
+        for (uint32_t i = 0; i < n; i++) {
+            const uint32_t run = rd(list + 16 * i), sz = rd(list + 16 * i + 4);
+            out.emplace_back(run, std::vector<uint8_t>(raw.begin() + data, raw.begin() + data + sz));
+            data += sz;
+        }
+        return out;
+    }
+    return out;
+}
+
+Program load_program(const ntr::Rom& rom, bool arm7) {
     Program p;
     ntr::Arm9Image arm9 = rom.load_arm9();
 
@@ -60,26 +91,57 @@ Program load_program(const ntr::Rom& rom) {
 
     // DSi-enhanced/exclusive titles (unit code bit 1): the ARM9i binary, at header 0x1C0 {rom offset, -, ram address,
     // size}. It must already be decrypted (modcrypt) in the dump.
-    if (const auto raw = rom.bytes(); raw.size() >= 0x1D0 && (raw[0x12] & 0x02)) {
+    if (const auto raw = rom.bytes(); raw.size() >= 0x1E0 && (raw[0x12] & 0x02)) {
         auto rd = [&](size_t o) { return uint32_t(raw[o]) | uint32_t(raw[o + 1]) << 8 | uint32_t(raw[o + 2]) << 16 | uint32_t(raw[o + 3]) << 24; };
-        const uint32_t off = rd(0x1C0), ram = rd(0x1C8), size = rd(0x1CC);
-        if (size >= 0x14 && uint64_t(off) + size <= raw.size()) {
+        auto blocks = twl_blocks(raw, 0x1C0);
+        if (blocks.size() == 1) {
             Module m;
             m.id = kModArm9i;
             m.name = "arm9i";
-            // The TWL SDK's startup code copies it out of its load area: a 4-byte header, the code, then one
-            // 16-byte autoload entry {run address, size, static initialisers, bss size} at the very end. Without
-            // that layout, keep the load address.
-            const uint32_t e = off + size - 16;
-            const uint32_t run = rd(e), run_size = rd(e + 4);
-            if (run_size + 0x14 == size && run >= 0x02000000 && run < 0x03000000) {
-                m.base = run;
-                m.data.assign(raw.begin() + off + 4, raw.begin() + off + 4 + run_size);
-            } else {
-                m.base = ram;
-                m.data.assign(raw.begin() + off, raw.begin() + off + size);
-            }
+            m.base = blocks[0].first;
+            m.data = std::move(blocks[0].second);
             p.modules.push_back(std::move(m));
+        } else if (const uint32_t off = rd(0x1C0), size = rd(0x1CC); blocks.empty() && size >= 0x14 && uint64_t(off) + size <= raw.size()) {
+            Module m;  // without that layout: as loaded
+            m.id = kModArm9i;
+            m.name = "arm9i";
+            m.base = rd(0x1C8);
+            m.data.assign(raw.begin() + off, raw.begin() + off + size);
+            p.modules.push_back(std::move(m));
+        }
+    }
+
+    if (arm7) {
+        ntr::Arm9Image a7 = rom.load_arm7();
+        Module st;
+        st.id = kModArm7Static;
+        st.name = "arm7s";
+        st.base = a7.ram_addr;
+        st.v4 = true;
+        st.data.assign(a7.static_image.begin(), a7.static_image.begin() + (a7.params.autoload_start - a7.ram_addr));
+        p.modules.push_back(std::move(st));
+        if (a7.autoloads.size() > 1) throw std::runtime_error("ARM7: more than one autoload (not handled yet)");
+        for (const ntr::Autoload& al : a7.autoloads) {
+            Module m;
+            m.id = kModArm7;
+            m.name = "arm7";
+            m.base = al.run_addr;
+            m.v4 = true;
+            m.data = al.data;
+            p.modules.push_back(std::move(m));
+        }
+        if (const auto raw = rom.bytes(); raw.size() >= 0x1E0 && (raw[0x12] & 0x02)) {
+            auto blocks = twl_blocks(raw, 0x1D0);
+            if (blocks.size() > 4) throw std::runtime_error("ARM7i: too many blocks");
+            for (size_t i = 0; i < blocks.size(); i++) {
+                Module m;
+                m.id = kModArm7iBase + int(i);
+                m.name = "arm7i" + std::to_string(i);
+                m.base = blocks[i].first;
+                m.v4 = true;
+                m.data = std::move(blocks[i].second);
+                p.modules.push_back(std::move(m));
+            }
         }
     }
 
@@ -139,11 +201,17 @@ void load_regions(Program& program, const std::filesystem::path& dir) {
 Config load_config(const Program& program, const std::filesystem::path& dir) {
     Config cfg;
 
-    std::ifstream f(dir / "functions.txt");
-    if (!f) throw std::runtime_error("cannot open " + (dir / "functions.txt").string());
     std::string line;
-    const Module* module = nullptr;
     int lineno = 0;
+    // functions.txt, then arm7.txt (ARM7 seeds, same format) when there is one.
+    for (const char* file : {"functions.txt", "arm7.txt"}) {
+    std::ifstream f(dir / file);
+    if (!f) {
+        if (std::string(file) == "arm7.txt") break;
+        throw std::runtime_error("cannot open " + (dir / file).string());
+    }
+    const Module* module = nullptr;
+    lineno = 0;
     while (std::getline(f, line)) {
         lineno++;
         line = trim(line);
@@ -151,10 +219,10 @@ Config load_config(const Program& program, const std::filesystem::path& dir) {
         if (line.front() == '[') {
             std::string name = line.substr(1, line.find(']') - 1);
             module = program.module_by_name(name);
-            if (!module) throw std::runtime_error("functions.txt:" + std::to_string(lineno) + ": unknown module " + name);
+            if (!module) throw std::runtime_error(std::string(file) + ":" + std::to_string(lineno) + ": unknown module " + name);
             continue;
         }
-        if (!module) throw std::runtime_error("functions.txt:" + std::to_string(lineno) + ": entry before module header");
+        if (!module) throw std::runtime_error(std::string(file) + ":" + std::to_string(lineno) + ": entry before module header");
         std::istringstream ss(line);
         std::string addr, size, mode, name, flag;
         ss >> addr >> size >> mode;
@@ -168,6 +236,7 @@ Config load_config(const Program& program, const std::filesystem::path& dir) {
         while (ss >> flag)
             if (flag == "!dsprot") s.dsprot = true;
         cfg.functions.push_back(std::move(s));
+    }
     }
 
     std::ifstream h(dir / "hooks.txt");
