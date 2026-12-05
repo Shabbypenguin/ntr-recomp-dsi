@@ -1,0 +1,71 @@
+From f5cbf97d0481e43b94baef29c708881f37b09490 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 5 Dec 2026 17:28:00 +0000
+Subject: [PATCH] ARM7 recompile: plan and C1 findings (code layout from the
+ ROM); research probes (ARM7 PC time, ARM7 memory dump)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UX6hAu3rxPzr1xrRp89ydQ
+---
+ runtime/src/runtime.cpp | 40 ++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 40 insertions(+)
+
+diff --git a/runtime/src/runtime.cpp b/runtime/src/runtime.cpp
+index d6bf33a..e7d8a9f 100644
+--- a/runtime/src/runtime.cpp
++++ b/runtime/src/runtime.cpp
+@@ -403,7 +403,29 @@ void RuntimeImpl::advance() {
+                 for (int i = 4; i < 8; i++) r.dma(i).Run();
+                 r.RunNDMAs(1);
+             } else {
++                static const bool samp = std::getenv("NTR_ARM7_PCS") != nullptr;
++                const u32 pc_before = n.ARM7.R[15];
++                const auto t_before = samp ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+                 n.ARM7.Execute<CPUExecuteMode::Interpreter>();
++                if (samp) {  // where the ARM7's time goes (host time per call, by the page it started in)
++                    static std::map<u32, u64> hist;
++                    static u64 count = 0, calls = 0;
++                    const u64 ns = u64(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t_before).count());
++                    hist[pc_before >> 12] += ns;
++                    count += ns;
++                    if (++calls % 2000000 == 0) {
++                        std::vector<std::pair<u64, u32>> v;
++                        for (auto& [pg, c] : hist) v.push_back({c, pg});
++                        std::sort(v.rbegin(), v.rend());
++                        std::string out;
++                        for (size_t i = 0; i < std::min<size_t>(v.size(), 14); i++)
++                            out += " " + std::to_string(v[i].second << 12 >> 12) + "", out += "";
++                        log("ARM7 PCs by 4K page (top):");
++                        for (size_t i = 0; i < std::min<size_t>(v.size(), 16); i++)
++                            log(" %08x:%.1f%%", v[i].second << 12, 100.0 * double(v[i].first) / double(count));
++                        log("\n");
++                    }
++                }
+             }
+             n.RunTimers(1);
+         }
+@@ -451,6 +473,24 @@ void RuntimeImpl::advance() {
+ void RuntimeImpl::end_frame() {
+     melonDS::NDS& n = *nds;
+     frames_++;
++    if (static const char* d = std::getenv("NTR_ARM7_DUMP"); d && frames_ == std::strtoull(d, nullptr, 10)) {
++        // Research: what the ARM7 sees (main RAM, DSi work RAM, ARM7 work RAM), for finding its code.
++        const std::pair<u32, u32> ranges[] = {{0x02000000, 0x03000000}, {0x03000000, 0x03810000}};
++        for (auto [lo, hi] : ranges) {
++            std::vector<uint8_t> buf(hi - lo);
++            for (u32 a = lo; a < hi; a += 4) {
++                const u32 v = n.ARM7Read32(a);
++                std::memcpy(&buf[a - lo], &v, 4);
++            }
++            char name[64];
++            std::snprintf(name, sizeof name, "/tmp/arm7_%08x.bin", lo);
++            if (FILE* f = std::fopen(name, "wb")) {
++                std::fwrite(buf.data(), 1, buf.size(), f);
++                std::fclose(f);
++            }
++        }
++        log("ARM7 memory dumped at frame %llu (PC %08x)\n", (unsigned long long)frames_, n.ARM7.R[15]);
++    }
+     if (native2d_ && !native2d_->unsupported().empty()) {  // the game used something it does not draw
+         log("video: going back to the software renderer (the native 2D renderer does not draw %s)\n",
+             native2d_->unsupported().c_str());
