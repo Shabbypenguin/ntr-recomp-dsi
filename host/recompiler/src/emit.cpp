@@ -288,7 +288,9 @@ private:
             body = fmt("ntr_undefined(c, %s, %s); return;", hexc(a).c_str(), hexc(op).c_str());
         } else if (in.flow == Flow::JumpTable) {
             if (cond) out_ += std::string("    if (") + cond_expr(in.cond) + ")\n";
-            emit_jump_table(in, fmt("%s + (R(%u) << 2)", hexc(a + 8).c_str(), op & 15));
+            // add pc, pc, rX, lsl #2 (branch table) or add pc, pc, rX (halfword offset table, rX = the offset)
+            if ((op & 0xFF0) == 0x000) emit_jump_table(in, fmt("%s + R(%u)", hexc(a + 8).c_str(), op & 15));
+            else emit_jump_table(in, fmt("%s + (R(%u) << 2)", hexc(a + 8).c_str(), op & 15));
             return;
         } else {
             body = arm_body(op, a);

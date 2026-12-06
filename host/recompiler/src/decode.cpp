@@ -85,6 +85,43 @@ bool arm_jump_table(const Module& m, uint32_t addr, uint32_t op, std::vector<uin
     return true;
 }
 
+// ARM switch with a halfword offset table (the ARM7's SDK code):
+//   cmp rI,#n; bhi default; add rT,pc,rI,lsl #1; ldrh rT,[rT,#k]; add pc,pc,rT; <table: n+1 halfwords>
+// The `add rT,pc,...` is 8 bytes before the `add pc` (it reads PC = the `add pc`'s address), so the table is at
+// `add pc` + k, and case i goes to (`add pc` + 8) + table[i].
+bool arm_halfword_table(const Module& m, uint32_t addr, uint32_t op, std::vector<uint32_t>& out) {
+    const uint32_t rt = op & 15;
+    if (addr < m.base + 16 || !m.contains(addr - 8, 8)) return false;
+    const uint32_t i_add = m.read32(addr - 8), i_ldrh = m.read32(addr - 4);
+    // add rT, pc, rI, lsl #1
+    if ((i_add & 0xFFFF0FF0u) != (0xE08F0080u) || ((i_add >> 12) & 15) != rt) return false;
+    const uint32_t ri = i_add & 15;
+    // ldrh rT, [rT, #k] (immediate offset, pre-indexed, no writeback)
+    if ((i_ldrh & 0xFFFF00F0u) != (0xE1D000B0u | (rt << 16)) || ((i_ldrh >> 12) & 15) != rt) return false;
+    const uint32_t k = ((i_ldrh >> 4) & 0xF0) | (i_ldrh & 0xF);
+    int count = -1;
+    for (uint32_t back = 12; back <= 32 && addr >= m.base + back; back += 4) {
+        const uint32_t p = m.read32(addr - back);
+        if ((p & 0xFFFFF000u) == (0xE3500000u | (ri << 16))) {  // cmp rI, #imm
+            uint32_t imm = p & 0xFF, rot = ((p >> 8) & 15) * 2;
+            imm = rot ? (imm >> rot) | (imm << (32 - rot)) : imm;
+            // ... followed by bhi (unsigned upper bound) to the default case
+            if ((m.read32(addr - back + 4) & 0xFF000000u) != 0x8A000000u) return false;
+            count = int(imm) + 1;
+            break;
+        }
+    }
+    if (count <= 0 || count > 4096) return false;
+    for (int i = 0; i < count; i++) {
+        const uint32_t ea = addr + k + 2 * uint32_t(i);
+        if (!m.contains(ea, 2)) return false;
+        const uint32_t t = addr + 8 + m.read16(ea);
+        if (!m.contains(t, 4)) return false;
+        out.push_back(t);
+    }
+    return true;
+}
+
 Instr decode_arm(const Module& m, uint32_t addr) {
     Instr in;
     in.addr = addr;
@@ -138,6 +175,12 @@ Instr decode_arm(const Module& m, uint32_t addr) {
             uint32_t rn = (op >> 16) & 15;
             if (!imm && opcode == 4 && rn == 15 && !s && (op & 0xFF0) == 0x100) {  // add pc, pc, rX, lsl #2
                 if (arm_jump_table(m, addr, op, in.table)) {
+                    in.flow = Flow::JumpTable;
+                    return in;
+                }
+            }
+            if (!imm && opcode == 4 && rn == 15 && !s && (op & 0xFF0) == 0x000 && in.cond == 0xE) {  // add pc, pc, rX
+                if (arm_halfword_table(m, addr, op, in.table)) {
                     in.flow = Flow::JumpTable;
                     return in;
                 }

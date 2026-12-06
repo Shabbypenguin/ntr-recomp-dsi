@@ -5,6 +5,37 @@
 023802f8 0 a
 023803b8 0 a
 [arm7]
+# Entry points the interpreter ran in a NTR_ARM7=recomp run (functions the scan above missed)
+037c5510 0 a
+037c3490 0 a
+037c34c8 0 t
+037c34e2 0 t
+037c3514 0 t
+037c3538 0 t
+037c3550 0 t
+037c3584 0 a
+037c359c 0 a
+037c3af0 0 a
+037c3b20 0 a
+037c3b50 0 a
+037c3b80 0 a
+037c3cb4 0 a
+037c3ce4 0 a
+037c3d14 0 a
+037c3d44 0 a
+037c3d74 0 a
+037c4084 0 a
+037c4094 0 a
+037c4114 0 a
+037c51d8 0 a
+037c5ac4 0 a
+037c5ad8 0 a
+037c63a4 0 a
+037c91ec 0 a
+037c3e90 0 a
+037c534c 0 a
+037c5318 0 a
+037c52ac 0 a
 037c0000 0 a
 037c0150 0 a
 037c02ec 0 a
@@ -586,6 +617,22 @@
 030435f0 0 a
 03043748 0 a
 [arm7i1]
+# Entry points the interpreter ran in a NTR_ARM7=recomp run (functions the scan above missed)
+02fcc430 0 t
+02f90aac 0 a
+02f97880 0 a
+02f9a6f4 0 a
+02f9a72c 0 a
+02f9a7dc 0 a
+02f9a804 0 a
+02f9a86c 0 a
+02f9a904 0 a
+02f9b364 0 a
+02f9b7d8 0 a
+02f9bfe0 0 a
+02fa1a6c 0 a
+02fa2030 0 a
+02fca4e4 0 a
 02f88000 0 a
 02f88208 0 a
 02f88284 0 a

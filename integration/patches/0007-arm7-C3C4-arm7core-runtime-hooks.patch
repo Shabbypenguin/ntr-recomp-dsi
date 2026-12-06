@@ -1,0 +1,398 @@
+From 8fe509e47a7b9077a9cc197fe53a8f534ba34f56 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 00:30:00 +0000
+Subject: [PATCH] ARM7 recompile C3/C4: Arm7Core runtime, interpreter handoff,
+ IRQ redispatch, halfword jump tables, shared DSi BIOS HLE, WaitByLoop timing,
+ map_pages perf; seeds
+
+---
+ kq9e/config/hooks.txt            |  6 +++
+ kq9e/kq9e_hooks.cpp              |  7 +++
+ runtime/CMakeLists.txt           |  1 +
+ runtime/include/ntr/nitro.h      | 11 +++++
+ runtime/src/runtime.cpp          | 83 ++++++++++++++++++++------------
+ runtime/src/runtime_internal.hpp | 72 +++++++++++++++++++--------
+ 6 files changed, 130 insertions(+), 50 deletions(-)
+
+diff --git a/kq9e/config/hooks.txt b/kq9e/config/hooks.txt
+index b46c56a..a044372 100644
+--- a/kq9e/config/hooks.txt
++++ b/kq9e/config/hooks.txt
+@@ -9,6 +9,12 @@ main 02017e4c replace ntr_nitro_init_context   # OS_InitContext
+ # IRQ dispatch (table at 0x02FE0020; returns into OS_IrqHandler_ThreadSwitch at 0x01FF8148).
+ itcm 01ff80f0 replace kq9e_os_irq_handler      # OS_IrqHandler
+ 
++# The ARM7's (when it runs as recompiled code, docs/ARM7.md)
++arm7 037c52ac replace ntr_arm7_init_context    # OS_InitContext (ARM7)
++arm7 037c5318 replace ntr_arm7_save_context    # OS_SaveContext (ARM7)
++arm7 037c534c replace ntr_arm7_load_context    # OS_LoadContext (ARM7)
++arm7 037c3dd0 replace kq9e_arm7_irq_handler    # OS_IrqHandler (ARM7)
++
+ # BIOS call wrappers in the ARM9 secure area (0x02004000-0x020047FF). That area is KEY1-encrypted in the dump and
+ # decrypting it needs a console BIOS, so these are described here instead of recompiled: each is "svc N; bx lr"
+ # (Mod: "svc 9; mov r0, r1"; VBlankIntrWait: "mov r2, #0; svc 5"). The rest of the area is filler.
+diff --git a/kq9e/kq9e_hooks.cpp b/kq9e/kq9e_hooks.cpp
+index b1fd924..07823ef 100644
+--- a/kq9e/kq9e_hooks.cpp
++++ b/kq9e/kq9e_hooks.cpp
+@@ -22,6 +22,9 @@ constexpr uint32_t kOsIrqHandlerThreadSwitch = 0x01FF8148;  // OS_IrqHandler_Thr
+ }  // namespace
+ 
+ extern "C" void kq9e_os_irq_handler(NtrCpu* c) { ntr::nitro::irq_handler(c, kOsIrqTable, kOsIrqHandlerThreadSwitch); }
++// The ARM7's OS_IrqHandler (0x037C3DD0): IRQ tables 0x037E4F84 (IE/IF) and 0x037E4F48 (IE2/IF2), registers saved at
++// 0x037FC4C8, OS_IrqHandler_ThreadSwitch at 0x037C3E90 (the addresses in its literal pool).
++extern "C" void kq9e_arm7_irq_handler(NtrCpu* c) { ntr::arm7::irq_dispatch(c, 0x037E4F84, 0x037E4F48, 0x037FC4C8, 0x037C3E90); }
+ 
+ // ---- Netplay research: the game's input delay ----
+ // The link code keeps a 16-frame ring of every player's buttons (0x02134C90, 0x20 bytes per player; 0xC000 = none
+@@ -274,6 +277,10 @@ void* find_hook(const char* name) {
+         {"kq9e_wm_end_datasharing", reinterpret_cast<void*>(&kq9e_wm_end_datasharing)},
+         {"kq9e_wm_receive", reinterpret_cast<void*>(&kq9e_wm_receive)},
+         {"ntr_nitro_save_context", reinterpret_cast<void*>(&ntr_nitro_save_context)},
++        {"ntr_arm7_save_context", reinterpret_cast<void*>(&ntr_arm7_save_context)},
++        {"ntr_arm7_load_context", reinterpret_cast<void*>(&ntr_arm7_load_context)},
++        {"ntr_arm7_init_context", reinterpret_cast<void*>(&ntr_arm7_init_context)},
++        {"kq9e_arm7_irq_handler", reinterpret_cast<void*>(&kq9e_arm7_irq_handler)},
+         {"ntr_nitro_load_context", reinterpret_cast<void*>(&ntr_nitro_load_context)},
+         {"ntr_nitro_init_context", reinterpret_cast<void*>(&ntr_nitro_init_context)},
+         {"kq9e_svc_BitUnPack", reinterpret_cast<void*>(&kq9e_svc_BitUnPack)},
+diff --git a/runtime/CMakeLists.txt b/runtime/CMakeLists.txt
+index 7d00eeb..bd89510 100644
+--- a/runtime/CMakeLists.txt
++++ b/runtime/CMakeLists.txt
+@@ -2,6 +2,7 @@
+ add_library(ntr_runtime STATIC
+   src/runtime.cpp
+   src/native2d.cpp
++  src/arm7core.cpp
+   src/swi.cpp
+   src/dsi_swi.cpp
+   src/vnand.cpp
+diff --git a/runtime/include/ntr/nitro.h b/runtime/include/ntr/nitro.h
+index f16138a..88e2cd9 100644
+--- a/runtime/include/ntr/nitro.h
++++ b/runtime/include/ntr/nitro.h
+@@ -15,6 +15,11 @@ void ntr_nitro_save_context(NtrCpu* c); /* OS_SaveContext */
+ void ntr_nitro_load_context(NtrCpu* c); /* OS_LoadContext */
+ void ntr_nitro_init_context(NtrCpu* c); /* OS_InitContext */
+ 
++/* The same for the ARM7's SDK, when the ARM7 runs as recompiled code (docs/ARM7.md; no divider state there). */
++void ntr_arm7_save_context(NtrCpu* c);
++void ntr_arm7_load_context(NtrCpu* c);
++void ntr_arm7_init_context(NtrCpu* c);
++
+ /* DS Protect detection checks ("flashcart", "emulator", ...): report nothing detected, as on a genuine cartridge. */
+ void ntr_dsprot_not_detected(NtrCpu* c);
+ 
+@@ -38,6 +43,12 @@ bool ipc_send_from_arm7(NtrCpu* c, uint32_t word);
+    emulation thread; null to remove. For native services that need a clock. */
+ void set_frame_hook(void (*hook)(NtrCpu* c));
+ }  // namespace ntr::nitro
++
++namespace ntr::arm7 {
++/* OS_IrqHandler of the ARM7's TWL SDK, given its IRQ tables (IE/IF and IE2/IF2), the area it stores r4-r11 and sp in,
++   and OS_IrqHandler_ThreadSwitch. */
++void irq_dispatch(NtrCpu* c, uint32_t table, uint32_t table2, uint32_t save_area, uint32_t thread_switch);
++}  // namespace ntr::arm7
+ #endif
+ 
+ #endif
+diff --git a/runtime/src/runtime.cpp b/runtime/src/runtime.cpp
+index 6c1264b..b9ad016 100644
+--- a/runtime/src/runtime.cpp
++++ b/runtime/src/runtime.cpp
+@@ -21,6 +21,7 @@
+ #include "GPU_Soft.h"
+ #include "NDSCart.h"
+ #include "native2d.hpp"
++#include "arm7core.hpp"
+ #include "Wifi.h"
+ #include "SPU.h"
+ #include "gx_hook.hpp"
+@@ -163,14 +164,7 @@ RuntimeImpl::RuntimeImpl(std::vector<uint8_t> rom, const GameCode& code, Host& h
+             log("ARM7 SWI %02x at %08x r0 %08x r1 %08x r2 %08x r3 %08x lr %08x\n", num, arm->R[15], arm->R[0], arm->R[1],
+                 arm->R[2], arm->R[3], arm->R[14]);
+         u32 r[4] = {arm->R[0], arm->R[1], arm->R[2], arm->R[3]};
+-        bool handled;
+-        if (num == 0x1B) {
+-            handled = dsi::pitch_table_arm7(r);
+-        } else {
+-            const dsi::Mem mem{n, [](void* x, u32 a) { return static_cast<RecompNDS*>(x)->ARM7Read8(a); },
+-                               [](void* x, u32 a, u8 v) { static_cast<RecompNDS*>(x)->ARM7Write8(a, v); }};
+-            handled = dsi::crypto_swi(mem, num, r);
+-        }
++        const bool handled = arm7_hle_swi(*n, num, r);
+         if (handled) for (int i = 0; i < 4; i++) arm->R[i] = r[i];
+         return handled;
+     };
+@@ -204,8 +198,12 @@ RuntimeImpl::RuntimeImpl(std::vector<uint8_t> rom, const GameCode& code, Host& h
+     write_pages_.assign(1u << 20, nullptr);
+     cpu.read_pages = read_pages_.data();
+     cpu.write_pages = write_pages_.data();
+-    cpu.runtime = this;
++    cpu.runtime = static_cast<GuestCore*>(this);
+     map_pages();
++    // The ARM7 as recompiled code (docs/ARM7.md): opt-in while it is checked (NTR_ARM7=recomp); otherwise melonDS's
++    // ARM7 interpreter runs it as before.
++    if (const char* a7 = std::getenv("NTR_ARM7"); a7 && std::string(a7) == "recomp" && !functions7_.empty())
++        arm7_ = std::make_unique<Arm7Core>(*this, *nds, functions7_);
+ 
+     // ARM9 state after the firmware hands over to the cartridge (see melonDS NDS::SetupDirectBoot).
+     const u32 entry = nds->NDSCartSlot.GetCart()->GetHeader().ARM9EntryAddress;
+@@ -379,6 +377,15 @@ inline double prof_ms(std::chrono::steady_clock::time_point a, std::chrono::stea
+ }
+ }  // namespace
+ 
++// DSi BIOS calls melonDS's BIOS doesn't have (the crypto ones, SHA-1/RSA, and the sound pitch table), done here for
++// the ARM7 whether it is interpreted (melonDS's SWI hook) or recompiled (Arm7Core::swi). False: not one of those.
++bool arm7_hle_swi(RecompNDS& n, u32 num, u32 r[4]) {
++    if (num == 0x1B) return dsi::pitch_table_arm7(r);
++    const dsi::Mem mem{&n, [](void* x, u32 a) { return static_cast<RecompNDS*>(x)->ARM7Read8(a); },
++                       [](void* x, u32 a, u8 v) { static_cast<RecompNDS*>(x)->ARM7Write8(a, v); }};
++    return dsi::crypto_swi(mem, num, r);
++}
++
+ void RuntimeImpl::advance() {
+     melonDS::NDS& n = *nds;
+     RecompNDS& r = *nds;
+@@ -406,6 +413,8 @@ void RuntimeImpl::advance() {
+             if (n.CPUStop & melonDS::CPUStop_DMA7) {
+                 for (int i = 4; i < 8; i++) r.dma(i).Run();
+                 r.RunNDMAs(1);
++            } else if (arm7_) {
++                arm7_->run_until(target, fibers_[current_fiber_].fiber);
+             } else {
+                 static const bool samp = std::getenv("NTR_ARM7_PCS") != nullptr;
+                 const u32 pc_before = n.ARM7.R[15];
+@@ -477,6 +486,14 @@ void RuntimeImpl::advance() {
+ void RuntimeImpl::end_frame() {
+     melonDS::NDS& n = *nds;
+     frames_++;
++    if (static const char* t = std::getenv("NTR_ARM7_TRACE"); t && frames_ % std::strtoull(t, nullptr, 10) == 0) {
++        if (arm7_) arm7_->report();
++        log("ARM9 (frame %llu): IPCSYNC9 %04x IPCSYNC7 %04x\n", (unsigned long long)frames_, n.ARM9IORead16(0x04000180), n.ARM7IORead16(0x04000180));
++        for (u32 d = 0; d < 4; d++)
++            log("  DMA%u %08x %08x %08x\n", d, n.ARM9IORead32(0x040000B0 + 12 * d), n.ARM9IORead32(0x040000B4 + 12 * d), n.ARM9IORead32(0x040000B8 + 12 * d));
++        log("  ARM9 IE %08x IF %08x IME %u, CPUStop %08x\n", n.IE[0], n.IF[0], n.IME[0], n.CPUStop);
++        dump_state();
++    }
+     if (static const char* d = std::getenv("NTR_ARM7_DUMP"); d && frames_ == std::strtoull(d, nullptr, 10)) {
+         // Research: what the ARM7 sees (main RAM, DSi work RAM, ARM7 work RAM), for finding its code.
+         const std::pair<u32, u32> ranges[] = {{0x02000000, 0x03000000}, {0x03000000, 0x03810000}};
+@@ -1208,6 +1225,7 @@ void RuntimeImpl::do_save(State& s) {
+     s.touch_x = touch_x_;
+     s.touch_y = touch_y_;
+     s.frames = frames_;
++    if (arm7_) arm7_->save(s.arm7);
+     s.valid = true;
+     if (trace) {
+         size_t stack = 0;
+@@ -1287,6 +1305,7 @@ void RuntimeImpl::do_load(const State& s) {
+     touch_y_ = s.touch_y;
+     frames_ = s.frames;
+     map_pages();  // memory banking may differ (VRAM, WRAM)
++    if (arm7_) arm7_->load(s.arm7);
+     state_restored_ = true;
+     if (trace) log("state load: %.2f ms\n", ms_since(t0));
+ }
+@@ -1437,16 +1456,18 @@ void RuntimeImpl::mcr(u32 cp, u32 op1, u32 crn, u32 crm, u32 op2, u32 v) {
+ }  // namespace ntr
+ 
+ // ---------------------------------------------------------------------------------------------------------------
++void ntr::RuntimeImpl::trace_enter(NtrCpu* c, u32 addr) {
++    g_entries[g_entry_pos++ % 64] = {(current_token() - kFiberTokenBase) >> 2, addr, c->r[14], c->r[13]};
++    note_entry(addr);
++}
++
+ // C services called by recompiled code (ntr/recomp.h)
+ 
+ using namespace ntr;
+ 
+ extern "C" {
+ 
+-void ntr_trace_enter(NtrCpu* c, uint32_t addr) {
+-    g_entries[g_entry_pos++ % 64] = {(rt(c).current_token() - kFiberTokenBase) >> 2, addr, c->r[14], c->r[13]};
+-    rt(c).note_entry(addr);
+-}
++void ntr_trace_enter(NtrCpu* c, uint32_t addr) { core(c).trace_enter(c, addr); }
+ 
+ void ntr_sp_mismatch(NtrCpu* c, uint32_t fn, uint32_t entry_sp) {
+     static std::set<uint32_t> seen;
+@@ -1455,31 +1476,31 @@ void ntr_sp_mismatch(NtrCpu* c, uint32_t fn, uint32_t entry_sp) {
+                      int(c->r[13] - entry_sp));
+ }
+ 
+-uint32_t ntr_read32_slow(NtrCpu* c, uint32_t a) { return rt(c).bus_read32(a); }
+-uint32_t ntr_read16_slow(NtrCpu* c, uint32_t a) { return rt(c).bus_read16(a); }
+-uint32_t ntr_read8_slow(NtrCpu* c, uint32_t a) { return rt(c).bus_read8(a); }
+-void ntr_write32_slow(NtrCpu* c, uint32_t a, uint32_t v) { rt(c).bus_write32(a, v); }
+-void ntr_write16_slow(NtrCpu* c, uint32_t a, uint32_t v) { rt(c).bus_write16(a, v); }
+-void ntr_write8_slow(NtrCpu* c, uint32_t a, uint32_t v) { rt(c).bus_write8(a, v); }
++uint32_t ntr_read32_slow(NtrCpu* c, uint32_t a) { return core(c).bus_read32(a); }
++uint32_t ntr_read16_slow(NtrCpu* c, uint32_t a) { return core(c).bus_read16(a); }
++uint32_t ntr_read8_slow(NtrCpu* c, uint32_t a) { return core(c).bus_read8(a); }
++void ntr_write32_slow(NtrCpu* c, uint32_t a, uint32_t v) { core(c).bus_write32(a, v); }
++void ntr_write16_slow(NtrCpu* c, uint32_t a, uint32_t v) { core(c).bus_write16(a, v); }
++void ntr_write8_slow(NtrCpu* c, uint32_t a, uint32_t v) { core(c).bus_write8(a, v); }
+ 
+-void ntr_call(NtrCpu* c, uint32_t target) { rt(c).call(target); }
+-void ntr_jump(NtrCpu* c, uint32_t target, uint32_t from, uint32_t entry_lr) { rt(c).jump(target, from, entry_lr); }
+-void ntr_swi(NtrCpu* c, uint32_t number, uint32_t pc) { rt(c).swi(number, pc); }
+-void ntr_poll(NtrCpu* c) { rt(c).poll(); }
+-uint32_t ntr_get_spsr(NtrCpu* c) { return *rt(c).spsr_slot(); }
+-void ntr_set_cpsr(NtrCpu* c, uint32_t value, uint32_t mask) { rt(c).set_cpsr(value, mask); }
++void ntr_call(NtrCpu* c, uint32_t target) { core(c).call(target); }
++void ntr_jump(NtrCpu* c, uint32_t target, uint32_t from, uint32_t entry_lr) { core(c).jump(target, from, entry_lr); }
++void ntr_swi(NtrCpu* c, uint32_t number, uint32_t pc) { core(c).swi(number, pc); }
++void ntr_poll(NtrCpu* c) { core(c).poll(); }
++uint32_t ntr_get_spsr(NtrCpu* c) { return *core(c).spsr_slot(); }
++void ntr_set_cpsr(NtrCpu* c, uint32_t value, uint32_t mask) { core(c).set_cpsr(value, mask); }
+ void ntr_set_spsr(NtrCpu* c, uint32_t value, uint32_t mask) {
+-    uint32_t* s = rt(c).spsr_slot();
++    uint32_t* s = core(c).spsr_slot();
+     *s = (*s & ~mask) | (value & mask);
+ }
+-void ntr_exception_return(NtrCpu* c, uint32_t target) { rt(c).exception_return(target); }
+-uint32_t ntr_get_user_reg(NtrCpu* c, uint32_t r) { return rt(c).user_reg(r); }
+-void ntr_set_user_reg(NtrCpu* c, uint32_t r, uint32_t v) { rt(c).set_user_reg(r, v); }
++void ntr_exception_return(NtrCpu* c, uint32_t target) { core(c).exception_return(target); }
++uint32_t ntr_get_user_reg(NtrCpu* c, uint32_t r) { return core(c).user_reg(r); }
++void ntr_set_user_reg(NtrCpu* c, uint32_t r, uint32_t v) { core(c).set_user_reg(r, v); }
+ uint32_t ntr_mrc(NtrCpu* c, uint32_t cp, uint32_t op1, uint32_t crn, uint32_t crm, uint32_t op2) {
+-    return rt(c).mrc(cp, op1, crn, crm, op2);
++    return core(c).mrc(cp, op1, crn, crm, op2);
+ }
+ void ntr_mcr(NtrCpu* c, uint32_t cp, uint32_t op1, uint32_t crn, uint32_t crm, uint32_t op2, uint32_t v) {
+-    rt(c).mcr(cp, op1, crn, crm, op2, v);
++    core(c).mcr(cp, op1, crn, crm, op2, v);
+ }
+ void ntr_undefined(NtrCpu* c, uint32_t pc, uint32_t opcode) { fatal("undefined instruction %08x at %08x", opcode, pc); }
+ void ntr_bad_jump(NtrCpu* c, uint32_t pc, uint32_t target) { fatal("jump table at %08x: unexpected target %08x", pc, target); }
+diff --git a/runtime/src/runtime_internal.hpp b/runtime/src/runtime_internal.hpp
+index 1b05b18..7a8f263 100644
+--- a/runtime/src/runtime_internal.hpp
++++ b/runtime/src/runtime_internal.hpp
+@@ -1,6 +1,7 @@
+ // Internal runtime state shared by the service implementations (runtime.cpp, swi.cpp, nitro.cpp).
+ #pragma once
+ 
++#include "arm7_state.hpp"
+ #include "native2d.hpp"
+ #include <array>
+ #include <chrono>
+@@ -85,6 +86,7 @@ struct ntr::Runtime::State {
+     bool keys_read = false;
+     int frames_unread = 0, touch_x = -1, touch_y = -1;
+     uint64_t frames = 0;
++    ntr::Arm7Saved arm7;  // the recompiled ARM7's context and fibers (when it runs)
+     bool valid = false;
+ };
+ 
+@@ -93,7 +95,32 @@ namespace ntr {
+ [[noreturn]] void fatal(const char* fmt, ...);
+ void log(const char* fmt, ...);
+ 
+-class RuntimeImpl final : public Runtime {
++// What recompiled code calls (the ntr_* services in ntr/recomp.h): one per guest CPU. NtrCpu::runtime points here, so
++// the same generated code serves the ARM9 (RuntimeImpl) and the ARM7 (Arm7Core, docs/ARM7.md).
++class GuestCore {
++public:
++    virtual ~GuestCore() = default;
++    virtual u32 bus_read32(u32 a) = 0;
++    virtual u32 bus_read16(u32 a) = 0;
++    virtual u32 bus_read8(u32 a) = 0;
++    virtual void bus_write32(u32 a, u32 v) = 0;
++    virtual void bus_write16(u32 a, u32 v) = 0;
++    virtual void bus_write8(u32 a, u32 v) = 0;
++    virtual void call(u32 target) = 0;
++    virtual void jump(u32 target, u32 from, u32 entry_lr) = 0;
++    virtual void swi(u32 number, u32 pc) = 0;
++    virtual void poll() = 0;
++    virtual u32* spsr_slot() = 0;
++    virtual void set_cpsr(u32 value, u32 mask) = 0;
++    virtual void exception_return(u32 target) = 0;
++    virtual u32 user_reg(u32 r) = 0;
++    virtual void set_user_reg(u32 r, u32 v) = 0;
++    virtual u32 mrc(u32 cp, u32 op1, u32 crn, u32 crm, u32 op2) = 0;
++    virtual void mcr(u32 cp, u32 op1, u32 crn, u32 crm, u32 op2, u32 v) = 0;
++    virtual void trace_enter(NtrCpu* c, u32 addr) = 0;
++};
++
++class RuntimeImpl final : public Runtime, public GuestCore {
+ public:
+     RuntimeImpl(std::vector<uint8_t> rom, const GameCode& code, Host& host, RuntimeOptions options);
+     ~RuntimeImpl() override;
+@@ -120,14 +147,14 @@ public:
+     void set_state_window(int frames) override { state_window_ = frames; }
+ 
+     // ---- services for recompiled code ----
+-    u32 bus_read32(u32 a);
+-    u32 bus_read16(u32 a);
+-    u32 bus_read8(u32 a);
+-    void bus_write32(u32 a, u32 v);
+-    void bus_write16(u32 a, u32 v);
+-    void bus_write8(u32 a, u32 v);
+-    void call(u32 target);
+-    void jump(u32 target, u32 from, u32 entry_lr);
++    u32 bus_read32(u32 a) override;
++    u32 bus_read16(u32 a) override;
++    u32 bus_read8(u32 a) override;
++    void bus_write32(u32 a, u32 v) override;
++    void bus_write16(u32 a, u32 v) override;
++    void bus_write8(u32 a, u32 v) override;
++    void call(u32 target) override;
++    void jump(u32 target, u32 from, u32 entry_lr) override;
+     // Runs guest code without a recompiled function on the melonDS interpreter until it reaches `stop`.
+     bool can_interpret(u32 target) const;
+     void interpret(u32 target, u32 stop);
+@@ -144,19 +171,20 @@ public:
+         profile_last_ = &p;
+         profile_last_cycles_ = cpu.cycles;
+     }
+-    void poll();
++    void poll() override;
++    void trace_enter(NtrCpu* c, u32 addr) override;
+     void halt();
+-    void swi(u32 number, u32 pc);
+-    u32 mrc(u32 cp, u32 op1, u32 crn, u32 crm, u32 op2);
+-    void mcr(u32 cp, u32 op1, u32 crn, u32 crm, u32 op2, u32 v);
++    void swi(u32 number, u32 pc) override;
++    u32 mrc(u32 cp, u32 op1, u32 crn, u32 crm, u32 op2) override;
++    void mcr(u32 cp, u32 op1, u32 crn, u32 crm, u32 op2, u32 v) override;
+ 
+     // CPU modes and banked registers.
+     u32 cpsr() const { return ntr_get_cpsr(const_cast<NtrCpu*>(&cpu)); }
+-    void set_cpsr(u32 value, u32 mask);
+-    u32* spsr_slot();
+-    u32 user_reg(u32 r);
+-    void set_user_reg(u32 r, u32 v);
+-    void exception_return(u32 target);
++    void set_cpsr(u32 value, u32 mask) override;
++    u32* spsr_slot() override;
++    u32 user_reg(u32 r) override;
++    void set_user_reg(u32 r, u32 v) override;
++    void exception_return(u32 target) override;
+ 
+     // Calls guest code at `target` and returns when it returns (LR = kHleCallReturn).
+     void call_guest(u32 target);
+@@ -198,6 +226,9 @@ private:
+     std::array<uintptr_t, 5> pages_key_{};
+     std::unordered_map<u32, std::vector<const NtrFuncEntry*>> functions_;
+     std::unordered_map<u32, std::vector<const NtrFuncEntry*>> functions7_;  // the ARM7's (docs/ARM7.md)
++public:
++    std::unique_ptr<class Arm7Core> arm7_;  // the ARM7 as recompiled code (NTR_ARM7=recomp), else melonDS's interpreter
++private:
+     std::vector<const NtrOverlayInfo*> overlays_by_id_;
+     std::vector<const NtrOverlayInfo*> interpreted_;
+     std::unordered_map<u32, const NtrFuncEntry*> call_cache_;
+@@ -274,6 +305,9 @@ private:
+ };
+ 
+ namespace nitro { void run_frame_hook(NtrCpu* c); }
+-inline RuntimeImpl& rt(NtrCpu* c) { return *static_cast<RuntimeImpl*>(c->runtime); }
++bool arm7_hle_swi(class RecompNDS& n, u32 num, u32 r[4]);  // (runtime.cpp)
++inline GuestCore& core(NtrCpu* c) { return *static_cast<GuestCore*>(c->runtime); }
++// The ARM9's runtime (only for the ARM9's NtrCpu; the ARM7's points to its Arm7Core).
++inline RuntimeImpl& rt(NtrCpu* c) { return static_cast<RuntimeImpl&>(core(c)); }
+ 
+ }  // namespace ntr
