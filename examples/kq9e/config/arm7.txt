@@ -633,6 +633,12 @@
 02fa1a6c 0 a
 02fa2030 0 a
 02fca4e4 0 a
+# [ARM7-WIN] Additional arm7i1 entries hit during Windows save-write + wireless init smoke tests
+02f9a0c8 0 a
+02f9a138 0 a
+02f9a20c 0 a
+02f9a24c 0 a
+02fb9cd4 0 a
 02f88000 0 a
 02f88208 0 a
 02f88284 0 a

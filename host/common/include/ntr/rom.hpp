@@ -21,6 +21,9 @@ public:
 using Sha1Digest = std::array<uint8_t, 20>;
 
 Sha1Digest sha1(std::span<const uint8_t> data);
+// [MODS] HMAC-SHA1 and NDS header CRC-16 (Modbus, poly 0xA001) for runtime TWL mod repacking.
+Sha1Digest hmac_sha1(std::span<const uint8_t> key, std::span<const uint8_t> data);
+uint16_t crc16_modbus(std::span<const uint8_t> data);
 // CRC-32 (the checksum dump databases list next to the SHA-1), as 8 lowercase hex digits.
 uint32_t crc32(std::span<const uint8_t> data);
 std::string crc32_hex(uint32_t crc);
@@ -29,6 +32,10 @@ std::string to_hex(std::span<const uint8_t> bytes);
 // Nintendo "backwards LZ" used for the ARM9 static module and (optionally) overlays.
 // `in` is the complete compressed region; the footer is at its end.
 std::vector<uint8_t> blz_decompress(std::span<const uint8_t> in);
+// [MODS] BLZ compression and LZ11 codecs for Stage C archive repacking.
+std::vector<uint8_t> blz_compress(std::span<const uint8_t> raw);
+std::vector<uint8_t> lz11_decompress(std::span<const uint8_t> in);
+std::vector<uint8_t> lz11_compress(std::span<const uint8_t> raw);
 
 struct RomHeader {
     std::string title;       // 12 chars, trailing NULs stripped

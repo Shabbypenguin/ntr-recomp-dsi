@@ -1,7 +1,7 @@
 # Recompiling the ARM7: plan and findings
 
-Status: C1 and C2 done (the ARM7's code is recompiled into the game module, not run yet); C3 (runtime) next.
-melonDS's ARM7 interpreter stays as the fallback.
+Status: Done (C1–C4 complete; verified on Linux and Windows).
+Recompiled ARM7 is enabled by default when ARM7 functions are present; `NTR_ARM7=interp` (full interpreter) and `NTR_ARM7_INTERP=lo-hi` (per-function bisection) remain available as debug fallbacks alongside `Arm7Core::interpret` for unseeded boot stubs.
 
 ## Why
 
@@ -55,3 +55,7 @@ from DSi work RAM at 0x037C3000-0x037CC000 (the sound driver, by its place in th
 - Game state and audio against interpreter runs (timing is approximate: about one cycle per instruction instead of
   melonDS's memory timings, so sound-driver interrupts land slightly differently; deterministic, so netplay holds).
 - Netplay and rollback tests, speed, Windows build. A setting keeps the interpreter.
+- **[ARM7-WIN] Windows verification (2026-12-05):**
+  - Fixed `kq9e/CMakeLists.txt` + `kq9e/setup.cpp` to embed/extract `arm7.txt` and pass `arm7` to `recomp::load_program`, flipped recompiled ARM7 to default-on in `runtime/src/runtime.cpp` (`NTR_ARM7=interp` opt-out), added `<algorithm>` in `runtime/src/arm7core.cpp`, set AT&T asm syntax for `fiber.cpp` under `clang-cl` in `runtime/CMakeLists.txt`, and fixed `ffcc_write_patched` `.tmp` loop in `third_party/CMakeLists.txt`.
+  - Seeded 5 remaining `arm7i1` entries (`02f9a0c8`, `02f9a138`, `02f9a20c`, `02f9a24c`, `02fb9cd4`) in `kq9e/config/arm7.txt` (total 8,303 recompiled functions; only boot stubs `03800000` and `0380fb78` stay on `Arm7Core::interpret`).
+  - Verified on Windows (`clang-cl` 23.1.7 + Ninja): `ctest` 10/10 pass, `FourSwordsRecomp.exe` built-in setup + main menu boot, 750/750 boot frame parity vs `NTR_ARM7=interp`, `NTR_STATE_TEST` (`0 differ`), single-player save/reload to Chambers of Insight, and 2-player `fsr-relay.exe` + rollback (`FSR_NET_LAG_MS=15,5`: P1 8 rollbacks / 9 desync checks `0 differ`, P2 6 rollbacks / 5 desync checks `0 differ`).

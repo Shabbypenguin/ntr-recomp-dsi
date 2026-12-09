@@ -1,21 +1,26 @@
 // rominfo: print the layout of a DS ROM and whether it is a supported dump.
 //
-//   rominfo <rom.nds> [--files] [--overlays]
+//   rominfo <rom.nds> [--files] [--overlays] [--extract DIR]
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <map>
 
 #include "ntr/rom.hpp"
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        std::fprintf(stderr, "usage: rominfo <rom.nds> [--files] [--overlays]\n");
+        std::fprintf(stderr, "usage: rominfo <rom.nds> [--files] [--overlays] [--extract DIR]\n");
         return 2;
     }
     bool show_files = false, show_overlays = false;
+    // [MODS] Optional directory to dump all named NitroFS files into.
+    std::string extract_dir;
     for (int i = 2; i < argc; i++) {
         if (!std::strcmp(argv[i], "--files")) show_files = true;
         if (!std::strcmp(argv[i], "--overlays")) show_overlays = true;
+        if (!std::strcmp(argv[i], "--extract") && i + 1 < argc) extract_dir = argv[++i];
     }
 
     try {
@@ -56,6 +61,19 @@ int main(int argc, char** argv) {
         std::printf("files      %zu named, %u FAT entries\n", rom.files().size(), rom.fat_count());
         if (show_files)
             for (const auto& f : rom.files()) std::printf("  [%4u] 0x%08x %10u  %s\n", f.id, f.offset, f.size, f.path.c_str());
+        // [MODS] Extract all named NitroFS files when --extract DIR is requested.
+        if (!extract_dir.empty()) {
+            const std::filesystem::path root(extract_dir);
+            std::filesystem::create_directories(root);
+            for (const auto& f : rom.files()) {
+                const std::filesystem::path out_path = root / std::filesystem::path(f.path);
+                std::filesystem::create_directories(out_path.parent_path());
+                std::ofstream out(out_path, std::ios::binary);
+                const auto span = rom.fat_file(f.id);
+                if (!span.empty()) out.write(reinterpret_cast<const char*>(span.data()), std::streamsize(span.size()));
+            }
+            std::printf("extracted  %zu files -> %s\n", rom.files().size(), extract_dir.c_str());
+        }
         return known && known->supported ? 0 : 1;
     } catch (const ntr::RomError& e) {
         std::fprintf(stderr, "error: %s\n", e.what());

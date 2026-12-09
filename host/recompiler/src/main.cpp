@@ -68,7 +68,9 @@ int main(int argc, char** argv) {
 
     try {
         auto t0 = std::chrono::steady_clock::now();
-        ntr::Rom rom = ntr::Rom::open(rom_path);
+        std::ifstream rom_file(rom_path, std::ios::binary);
+        std::vector<uint8_t> rom_bytes((std::istreambuf_iterator<char>(rom_file)), std::istreambuf_iterator<char>());
+        ntr::Rom rom = ntr::Rom::from_bytes(std::move(rom_bytes));
         const ntr::KnownRom* known = ntr::find_known_rom(rom.sha1());
         if (!known || !known->supported) {
             std::fprintf(stderr, "%s: not a supported dump (sha1 %s)\n", rom_path.c_str(), ntr::to_hex(rom.sha1()).c_str());

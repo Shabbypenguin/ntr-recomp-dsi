@@ -1,0 +1,458 @@
+Changes to host files between the Dec 6 handoff (8fe509e) and the FSAE-Recomp
+baseline (48afbe4). No finer history exists for this period. The [ARM7-WIN]
+hunks make recompiled ARM7 the default (NTR_ARM7=interp opts out), embed
+arm7.txt in the built-in setup and fix the clang-cl build; other hunks in
+runtime.cpp and the CMake files belong to the mods work done at the same time.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index aa017f1..b95a06d 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -9,7 +9,9 @@ set(CMAKE_C_STANDARD 11)
+ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+ 
+ if(MSVC)
+-  add_compile_options(/W4 /permissive- /utf-8 /wd4100 /wd4201)
++  # /EHsc: teakra (bundled with melonDS) throws on unimplemented DSP opcodes, and clang-cl disables
++  # C++ exceptions without this flag.
++  add_compile_options(/W4 /permissive- /utf-8 /wd4100 /wd4201 /EHsc)
+   add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
+ else()
+   add_compile_options(-Wall -Wextra -Wno-unused-parameter)
+@@ -39,7 +41,6 @@ add_subdirectory(tools)
+ if(FFCC_BUILD_GAME)
+   add_subdirectory(third_party)
+   add_subdirectory(runtime)
+-  add_subdirectory(game)
+   add_subdirectory(kq9e)
+ endif()
+ 
+diff --git a/kq9e/CMakeLists.txt b/kq9e/CMakeLists.txt
+index 7007c5c..2da8989 100644
+--- a/kq9e/CMakeLists.txt
++++ b/kq9e/CMakeLists.txt
+@@ -2,7 +2,10 @@
+ set(KQ9E_CONFIG ${CMAKE_CURRENT_SOURCE_DIR}/config)
+ 
+ # The recompiled game: generated from your own ROM at build time and never committed (see game/CMakeLists.txt).
+-# KQ9E_ROM must be the decrypted dump (modcrypt and secure area), as the setup tool will produce.
++# KQ9E_ROM must be a modcrypt-removed copy of the dump (secure area zeroed) - what setup writes as
++# rom_plain.nds before it recompiles, NOT the dump as distributed. The copy kept beside the program
++# for the runtime stays in its original form (modcrypt on); feeding ntr-recomp the original fails with
++# "unknown module arm7i0", and running the runtime with a modcrypt-removed copy falls into the interpreter.
+ if(KQ9E_ROM)
+   set(KQ9E_GEN_DIR ${CMAKE_BINARY_DIR}/kq9e_generated)
+   set(KQ9E_GEN_SOURCES ${KQ9E_GEN_DIR}/func_table.c)
+@@ -60,10 +63,14 @@ if(WIN32)
+   endif()
+ endif()
+ 
++# [MODS] Mod folder scanner, Stage C archive merger, NitroFS applicator, and netplay hash helper.
++add_library(kq9e_mods STATIC mods.cpp archive_patch.cpp)
++target_link_libraries(kq9e_mods PUBLIC ntr_common)
++
+ # Headless test runner.
+ add_executable(kq9e-headless headless.cpp kq9e_hooks.cpp module_loader.cpp)
+ target_include_directories(kq9e-headless PRIVATE ${CMAKE_SOURCE_DIR}/runtime/include)
+-target_link_libraries(kq9e-headless PRIVATE kq9e_netplay ntr_runtime ntr_common)
++target_link_libraries(kq9e-headless PRIVATE kq9e_mods kq9e_netplay ntr_runtime ntr_common)
+ if(NOT MSVC AND NOT APPLE)
+   target_link_libraries(kq9e-headless PRIVATE "$<LINK_GROUP:RESCAN,ntr_runtime,melonds_core,melonds_net>" ${CMAKE_DL_LIBS})
+ endif()
+@@ -72,7 +79,9 @@ endif()
+ # embedded, and the recompiler is linked in, so the program builds the game from the player's ROM.
+ set(KQ9E_EMBED_DIR ${CMAKE_CURRENT_BINARY_DIR}/embed)
+ set(KQ9E_EMBED_FILES "")
+-foreach(f functions.txt labels.txt hooks.txt regions.txt)
++# [ARM7-WIN] Include arm7.txt in the embedded config assets so FourSwordsRecomp.exe's built-in setup
++# recompiles ARM7 modules too (previously only the dev-mode KQ9E_ROM rule depended on arm7.txt).
++foreach(f functions.txt arm7.txt labels.txt hooks.txt regions.txt)
+   configure_file(${KQ9E_CONFIG}/${f} ${KQ9E_EMBED_DIR}/kq9e/${f} COPYONLY)
+   list(APPEND KQ9E_EMBED_FILES ${KQ9E_EMBED_DIR}/kq9e/${f})
+ endforeach()
+@@ -95,11 +104,11 @@ target_include_directories(kq9e_imgui PUBLIC ${KQ9E_IMGUI})
+ target_compile_definitions(kq9e_imgui PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS)
+ target_link_libraries(kq9e_imgui PUBLIC SDL3::SDL3-static)
+ 
+-add_executable(FourSwordsRecomp WIN32 app.cpp app_settings.cpp online_ui.cpp screen_filter.cpp setup.cpp kq9e_hooks.cpp module_loader.cpp
+-               ${CMAKE_SOURCE_DIR}/game/src/process.cpp ${KQ9E_ASSETS})
+-target_include_directories(FourSwordsRecomp PRIVATE ${CMAKE_SOURCE_DIR}/runtime/include ${CMAKE_SOURCE_DIR}/runtime/src
+-                           ${CMAKE_SOURCE_DIR}/game/src ${CMAKE_SOURCE_DIR}/third_party/melonDS/src)
+-target_link_libraries(FourSwordsRecomp PRIVATE kq9e_netplay ntr_recomp ntr_runtime ntr_common kq9e_imgui SDL3::SDL3-static)
++add_executable(FourSwordsRecomp WIN32 app.cpp app_settings.cpp paths.cpp online_ui.cpp screen_filter.cpp setup.cpp kq9e_hooks.cpp module_loader.cpp
++               ${KQ9E_ASSETS})
++target_include_directories(FourSwordsRecomp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/runtime/include ${CMAKE_SOURCE_DIR}/runtime/src
++                           ${CMAKE_SOURCE_DIR}/third_party/melonDS/src)
++target_link_libraries(FourSwordsRecomp PRIVATE kq9e_mods kq9e_netplay ntr_recomp ntr_runtime ntr_common kq9e_imgui SDL3::SDL3-static)
+ if(NOT MSVC AND NOT APPLE)
+   target_link_libraries(FourSwordsRecomp PRIVATE "$<LINK_GROUP:RESCAN,ntr_runtime,melonds_core,melonds_net>" ${CMAKE_DL_LIBS})
+ endif()
+diff --git a/kq9e/setup.cpp b/kq9e/setup.cpp
+index 0266146..4896bd2 100644
+--- a/kq9e/setup.cpp
++++ b/kq9e/setup.cpp
+@@ -16,7 +16,7 @@
+ #include "dsi_swi.hpp"
+ #include "ntr/recomp.h"
+ #include "ntr/rom.hpp"
+-#include "process.hpp"
++#include "ntr/process.hpp"
+ #include "recomp/recomp.hpp"
+ #include "ui_assets.hpp"
+ #include "vnand.hpp"
+@@ -49,7 +49,8 @@ constexpr const char* kGameCode = "KQ9E";
+ constexpr const char* kIdentitySha1 = "8d77ab26c662a587d7cdebeffea4f512539ee0d6";
+ constexpr size_t kRomSize = 14496768;
+ 
+-const char* const kConfigFiles[] = {"functions.txt", "labels.txt", "hooks.txt", "regions.txt"};
++// [ARM7-WIN] Added "arm7.txt" so built-in setup extracts ARM7 seeds and includes them in generator_id().
++const char* const kConfigFiles[] = {"functions.txt", "arm7.txt", "labels.txt", "hooks.txt", "regions.txt"};
+ 
+ std::vector<uint8_t> read_all(const fs::path& p) {
+     std::ifstream f(p, std::ios::binary);
+@@ -296,7 +297,10 @@ std::string run(const fs::path& base, const fs::path& rom_source, const Callback
+         progress(0.08f, "Translating the game");
+         {
+             ntr::Rom r = ntr::Rom::open(work / "rom_plain.nds");
+-            recomp::Program program = recomp::load_program(r);
++            // [ARM7-WIN] Load ARM7 modules when arm7.txt is present (matches recompiler/src/main.cpp; otherwise
++            // hooks.txt's arm7 hooks fail with "unknown module arm7" and ARM7 code is omitted).
++            const bool arm7 = fs::exists(config / "arm7.txt");
++            recomp::Program program = recomp::load_program(r, arm7);
+             recomp::load_regions(program, config);
+             program.config = recomp::load_config(program, config);
+             progress(0.12f, "Analysing the game");
+diff --git a/runtime/CMakeLists.txt b/runtime/CMakeLists.txt
+index bd89510..16087c0 100644
+--- a/runtime/CMakeLists.txt
++++ b/runtime/CMakeLists.txt
+@@ -18,3 +18,7 @@ add_library(ntr_runtime STATIC
+   src/melon_platform.cpp)
+ target_include_directories(ntr_runtime PUBLIC include PRIVATE src)
+ target_link_libraries(ntr_runtime PUBLIC melonds_core ntr_common PRIVATE melonds_net)
++# [ARM7-WIN] fiber.cpp uses AT&T inline asm on Windows; clang-cl defaults to Intel asm syntax unless overridden.
++if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
++  set_source_files_properties(src/fiber.cpp PROPERTIES COMPILE_OPTIONS "/clang:-mllvm;/clang:-x86-asm-syntax=att")
++endif()
+diff --git a/runtime/src/runtime.cpp b/runtime/src/runtime.cpp
+index b9ad016..c9c3937 100644
+--- a/runtime/src/runtime.cpp
++++ b/runtime/src/runtime.cpp
+@@ -10,6 +10,7 @@
+ #include <set>
+ #include <cstdlib>
+ #include <cstring>
++#include <ctime>
+ 
+ #include "Args.h"
+ #include "DSi_NAND.h"
+@@ -57,11 +58,105 @@ const char* last_fatal() { return g_last_fatal; }
+     va_end(ap);
+     std::fprintf(stderr, "fatal: %s\n", g_last_fatal);
+     std::fflush(stderr);
++    // The GUI is a WIN32 application, so stderr is invisible and a crash leaves no trace on disk.
++    // Append the reason to ntr-fatal.log in the working directory so it survives however started.
++    {
++        std::time_t now = std::time(nullptr);
++        std::tm* tm = std::localtime(&now);
++        char ts[32] = "1970-01-01T00:00:00";
++        if (tm) std::strftime(ts, sizeof ts, "%Y-%m-%dT%H:%M:%S", tm);
++        if (FILE* f = std::fopen("ntr-fatal.log", "a")) {
++            std::fprintf(f, "%s fatal: %s\n", ts, g_last_fatal);
++            std::fflush(f);
++            std::fclose(f);
++        }
++    }
+     std::abort();
+ }
+ 
+ static bool is_token(u32 pc) { return (pc & kFiberTokenMask) == kFiberTokenBase; }
+ 
++static constexpr int kWrtraceMaxPages = 32;
++static bool g_wrtrace_on = false;
++static uint32_t g_wrtrace_pages[kWrtraceMaxPages] = {};
++static int g_wrtrace_count = 0;
++static uint64_t g_wrtrace_from = 0;
++static uint64_t g_wrtrace_frame = 0;
++
++static void add_wrtrace_page(uint32_t page) {
++    if (g_wrtrace_count >= kWrtraceMaxPages) return;
++    for (int i = 0; i < g_wrtrace_count; ++i) {
++        if (g_wrtrace_pages[i] == page) return;
++    }
++    g_wrtrace_pages[g_wrtrace_count++] = page;
++}
++
++static void init_wrtrace() {
++    static bool inited = false;
++    if (inited) return;
++    inited = true;
++    if (const char* from = std::getenv("FSR_NET_WRTRACE_FROM"); from && *from) {
++        g_wrtrace_from = std::strtoull(from, nullptr, 10);
++    }
++    const char* env = std::getenv("FSR_NET_WRTRACE");
++    if (!env || !*env) return;
++    const char* p = env;
++    while (*p && g_wrtrace_count < kWrtraceMaxPages) {
++        while (*p == ',' || *p == ' ' || *p == '\t') ++p;
++        if (!*p) break;
++        char* end = nullptr;
++        const unsigned long addr = std::strtoul(p, &end, 16);
++        if (end == p) break;
++        const uint32_t start_page = uint32_t(addr) >> 12;
++        uint32_t end_page = start_page;
++        const char* q = end;
++        while (*q == ' ' || *q == '\t') ++q;
++        if (*q == '-') {
++            ++q;
++            while (*q == ' ' || *q == '\t') ++q;
++            char* end2 = nullptr;
++            const unsigned long addr2 = std::strtoul(q, &end2, 16);
++            if (end2 == q) break;
++            end_page = uint32_t(addr2) >> 12;
++            p = end2;
++        } else {
++            p = end;
++        }
++        if (start_page <= end_page) {
++            for (uint32_t page = start_page; g_wrtrace_count < kWrtraceMaxPages; ++page) {
++                add_wrtrace_page(page);
++                if (page == end_page) break;
++            }
++        }
++        while (*p && *p != ',') ++p;
++        if (*p == ',') ++p;
++    }
++    g_wrtrace_on = g_wrtrace_count > 0;
++}
++
++namespace {
++// Function entries recorded by generated code built with NTR_TRACE_ENTRY (fiber, address, lr, sp).
++struct EntryRecord { u32 fiber, addr, lr, sp; };
++EntryRecord g_entries[64];
++u32 g_entry_pos = 0;
++}  // namespace
++
++static inline void maybe_wrtrace(const NtrCpu* c, uint32_t a, uint32_t v) {
++    if (!g_wrtrace_on) return;
++    if (g_wrtrace_frame < g_wrtrace_from) return;
++    const uint32_t page = a >> 12;
++    for (int i = 0; i < g_wrtrace_count; ++i) {
++        if (g_wrtrace_pages[i] == page) {
++            const uint32_t fn = g_entry_pos ? g_entries[(g_entry_pos - 1) % 64].addr : 0u;
++            const uint32_t lr = c ? c->r[14] : 0u;
++            std::fprintf(stderr, "wrtrace frame=%llu fn=%08x lr=%08x addr=%08x val=%08x\n",
++                         (unsigned long long)g_wrtrace_frame, fn, lr, a, v);
++            std::fflush(stderr);
++            break;
++        }
++    }
++}
++
+ // ---------------------------------------------------------------------------------------------------------------
+ // Setup
+ 
+@@ -72,6 +167,7 @@ std::unique_ptr<Runtime> Runtime::create(std::vector<uint8_t> rom, const GameCod
+ 
+ RuntimeImpl::RuntimeImpl(std::vector<uint8_t> rom, const GameCode& code, Host& h, RuntimeOptions opts)
+     : host(h), options(std::move(opts)) {
++    g_wrtrace_frame = 0;
+     build_function_index(code);
+     if (options.trace_files) {
+         const Rom r = Rom::from_bytes(rom);
+@@ -200,9 +296,11 @@ RuntimeImpl::RuntimeImpl(std::vector<uint8_t> rom, const GameCode& code, Host& h
+     cpu.write_pages = write_pages_.data();
+     cpu.runtime = static_cast<GuestCore*>(this);
+     map_pages();
+-    // The ARM7 as recompiled code (docs/ARM7.md): opt-in while it is checked (NTR_ARM7=recomp); otherwise melonDS's
+-    // ARM7 interpreter runs it as before.
+-    if (const char* a7 = std::getenv("NTR_ARM7"); a7 && std::string(a7) == "recomp" && !functions7_.empty())
++    // [ARM7-WIN] Enable recompiled ARM7 by default when ARM7 functions are present in the module.
++    // Set NTR_ARM7=interp to fall back to melonDS's ARM7 interpreter for debugging/bisection
++    // (NTR_ARM7_INTERP=lo-hi also remains available in Arm7Core::lookup for per-function bisection).
++    const char* a7 = std::getenv("NTR_ARM7");
++    if ((!a7 || std::string(a7) != "interp") && !functions7_.empty())
+         arm7_ = std::make_unique<Arm7Core>(*this, *nds, functions7_);
+ 
+     // ARM9 state after the firmware hands over to the cartridge (see melonDS NDS::SetupDirectBoot).
+@@ -284,6 +382,13 @@ void RuntimeImpl::map_pages() {
+     write_pages_ = read_pages_;
+     cpu.read_pages = read_pages_.data();
+     cpu.write_pages = write_pages_.data();
++    init_wrtrace();
++    if (g_wrtrace_on) {
++        for (int i = 0; i < g_wrtrace_count; ++i) {
++            const uint32_t page = g_wrtrace_pages[i];
++            if (page < write_pages_.size()) write_pages_[page] = nullptr;
++        }
++    }
+ }
+ 
+ // ---------------------------------------------------------------------------------------------------------------
+@@ -466,10 +571,11 @@ void RuntimeImpl::advance() {
+                 if (++g_prof.frames == 300) {
+                     const double k = 1.0 / 300;
+                     const double other = g_prof.total - g_prof.arm7 - g_prof.system - g_prof.gpu3d - g_prof.timers - g_prof.frame_end;
+-                    log("prof (ms/frame): total %.2f | ARM9 recompiled + bus %.2f | ARM7 interp %.2f | system events (2D GPU, "
++                    // [ARM7-WIN] Report whether ARM7 is running recompiled or interpreted in --perf output.
++                    log("prof (ms/frame): total %.2f | ARM9 recompiled + bus %.2f | %s %.2f | system events (2D GPU, "
+                         "SPU, DMA...) %.2f | 3D %.2f | timers %.2f | frame end (audio, video out) %.2f\n",
+-                        g_prof.total * k, other * k, g_prof.arm7 * k, g_prof.system * k, g_prof.gpu3d * k, g_prof.timers * k,
+-                        g_prof.frame_end * k);
++                        g_prof.total * k, other * k, arm7_ ? "ARM7 recomp" : "ARM7 interp", g_prof.arm7 * k,
++                        g_prof.system * k, g_prof.gpu3d * k, g_prof.timers * k, g_prof.frame_end * k);
+                     g_prof = ProfSplit{};
+                     g_prof.last = f1;
+                 }
+@@ -486,6 +592,7 @@ void RuntimeImpl::advance() {
+ void RuntimeImpl::end_frame() {
+     melonDS::NDS& n = *nds;
+     frames_++;
++    g_wrtrace_frame = frames_;
+     if (static const char* t = std::getenv("NTR_ARM7_TRACE"); t && frames_ % std::strtoull(t, nullptr, 10) == 0) {
+         if (arm7_) arm7_->report();
+         log("ARM9 (frame %llu): IPCSYNC9 %04x IPCSYNC7 %04x\n", (unsigned long long)frames_, n.ARM9IORead16(0x04000180), n.ARM7IORead16(0x04000180));
+@@ -570,11 +677,14 @@ void RuntimeImpl::end_frame() {
+     }
+     const auto emulated_until = std::chrono::steady_clock::now();
+ 
+-    int avail = n.SPU.GetOutputSize();
+-    if (avail > 0) {
+-        audio_buf_.resize(size_t(avail) * 2);
+-        int got = n.SPU.ReadOutput(audio_buf_.data(), avail);
+-        if (got > 0) host.on_audio(audio_buf_.data(), size_t(got));
++    static const bool no_audio = std::getenv("NTR_NOAUDIO") != nullptr;
++    if (!no_audio) {
++        int avail = n.SPU.GetOutputSize();
++        if (avail > 0) {
++            audio_buf_.resize(size_t(avail) * 2);
++            int got = n.SPU.ReadOutput(audio_buf_.data(), avail);
++            if (got > 0) host.on_audio(audio_buf_.data(), size_t(got));
++        }
+     }
+ 
+     if (options.perf) report_perf();
+@@ -934,13 +1044,6 @@ void RuntimeImpl::call(u32 target) {
+     e->fn(&cpu);
+ }
+ 
+-namespace {
+-// Function entries recorded by generated code built with NTR_TRACE_ENTRY (fiber, address, lr, sp).
+-struct EntryRecord { u32 fiber, addr, lr, sp; };
+-EntryRecord g_entries[64];
+-u32 g_entry_pos = 0;
+-}  // namespace
+-
+ void RuntimeImpl::dump_state() {
+     log("thread %u, cpsr %08x, cycles %lld, frame %llu\n", current_fiber_, cpsr(), (long long)cpu.cycles, (unsigned long long)frames_);
+     for (int i = 0; i < 16; i += 4)
+@@ -1304,6 +1407,7 @@ void RuntimeImpl::do_load(const State& s) {
+     touch_x_ = s.touch_x;
+     touch_y_ = s.touch_y;
+     frames_ = s.frames;
++    g_wrtrace_frame = frames_;
+     map_pages();  // memory banking may differ (VRAM, WRAM)
+     if (arm7_) arm7_->load(s.arm7);
+     state_restored_ = true;
+@@ -1479,9 +1583,18 @@ void ntr_sp_mismatch(NtrCpu* c, uint32_t fn, uint32_t entry_sp) {
+ uint32_t ntr_read32_slow(NtrCpu* c, uint32_t a) { return core(c).bus_read32(a); }
+ uint32_t ntr_read16_slow(NtrCpu* c, uint32_t a) { return core(c).bus_read16(a); }
+ uint32_t ntr_read8_slow(NtrCpu* c, uint32_t a) { return core(c).bus_read8(a); }
+-void ntr_write32_slow(NtrCpu* c, uint32_t a, uint32_t v) { core(c).bus_write32(a, v); }
+-void ntr_write16_slow(NtrCpu* c, uint32_t a, uint32_t v) { core(c).bus_write16(a, v); }
+-void ntr_write8_slow(NtrCpu* c, uint32_t a, uint32_t v) { core(c).bus_write8(a, v); }
++void ntr_write32_slow(NtrCpu* c, uint32_t a, uint32_t v) {
++    maybe_wrtrace(c, a, v);
++    core(c).bus_write32(a, v);
++}
++void ntr_write16_slow(NtrCpu* c, uint32_t a, uint32_t v) {
++    maybe_wrtrace(c, a, v);
++    core(c).bus_write16(a, v);
++}
++void ntr_write8_slow(NtrCpu* c, uint32_t a, uint32_t v) {
++    maybe_wrtrace(c, a, v);
++    core(c).bus_write8(a, v);
++}
+ 
+ void ntr_call(NtrCpu* c, uint32_t target) { core(c).call(target); }
+ void ntr_jump(NtrCpu* c, uint32_t target, uint32_t from, uint32_t entry_lr) { core(c).jump(target, from, entry_lr); }
+diff --git a/third_party/CMakeLists.txt b/third_party/CMakeLists.txt
+index ecdc158..a7a5fca 100644
+--- a/third_party/CMakeLists.txt
++++ b/third_party/CMakeLists.txt
+@@ -13,9 +13,17 @@ function(ffcc_patch var file from to)
+   set(${var} "${patched}" PARENT_SCOPE)
+ endfunction()
+ 
++# [ARM7-WIN] Write patched file directly only when content differs, instead of file(WRITE ${path}.tmp) +
++# configure_file(${path}.tmp ...): registering .tmp as a configure input while unconditionally rewriting it
++# makes build.ninja perpetually stale under Ninja + CMake 4.3 (infinite reconfigure loop).
+ function(ffcc_write_patched var path)
+-  file(WRITE ${path}.tmp "${${var}}")
+-  configure_file(${path}.tmp ${path} COPYONLY)  # (rewritten only when it changes)
++  if(EXISTS "${path}")
++    file(READ "${path}" _existing)
++    if("${_existing}" STREQUAL "${${var}}")
++      return()
++    endif()
++  endif()
++  file(WRITE "${path}" "${${var}}")
+ endfunction()
+ 
+ # ---- melonDS core (GPL-3.0-or-later) ----
+@@ -336,55 +344,4 @@ if(FFCC_BUILD_GAME)
+     EXCLUDE_FROM_ALL)
+   FetchContent_MakeAvailable(SDL3)
+ 
+-  # ---- FreeType (FTL, BSD-style) and RmlUi (MIT): the in-game settings UI ----
+-  set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+-  foreach(dep ZLIB BZIP2 PNG HARFBUZZ BROTLI)
+-    set(FT_DISABLE_${dep} ON CACHE BOOL "" FORCE)
+-  endforeach()
+-  FetchContent_Declare(freetype
+-    GIT_REPOSITORY https://github.com/freetype/freetype.git
+-    GIT_TAG VER-2-14-3
+-    GIT_SHALLOW TRUE
+-    EXCLUDE_FROM_ALL)
+-  FetchContent_MakeAvailable(freetype)
+-  if(NOT TARGET Freetype::Freetype)
+-    add_library(Freetype::Freetype ALIAS freetype)  # what RmlUi looks for
+-  endif()
+-
+-  set(RMLUI_SAMPLES OFF CACHE BOOL "" FORCE)
+-  set(RMLUI_FONT_ENGINE "freetype" CACHE STRING "" FORCE)
+-  set(RMLUI_PRECOMPILED_HEADERS OFF CACHE BOOL "" FORCE)
+-  FetchContent_Declare(RmlUi
+-    GIT_REPOSITORY https://github.com/mikke89/RmlUi.git
+-    GIT_TAG 6.3
+-    GIT_SHALLOW TRUE
+-    EXCLUDE_FROM_ALL)
+-  FetchContent_MakeAvailable(RmlUi)
+-
+-  # RmlUi's SDL3 platform and GL3 renderer backends are source files in its tree, built here. The renderer uses
+-  # melonDS's glad (already loaded by the frontend) instead of its own GL loader.
+-  set(RMLUI_BACKENDS ${rmlui_SOURCE_DIR}/Backends)
+-
+-  # The GL3 renderer ends each frame by drawing to framebuffer 0. Patch a copy to draw to the framebuffer that was
+-  # bound when the frame began instead: on Windows the frontend renders into an offscreen framebuffer that it then
+-  # presents through a DXGI flip-model swapchain.
+-  file(READ ${RMLUI_BACKENDS}/RmlUi_Renderer_GL3.cpp gl3_src)
+-  string(REPLACE "\r\n" "\n" gl3_src "${gl3_src}")
+-  ffcc_patch(gl3_src RmlUi_Renderer_GL3.cpp "void RenderInterface_GL3::BeginFrame()\n{\n"
+-    "static GLint rmlui_output_framebuffer = 0;\n\nvoid RenderInterface_GL3::BeginFrame()\n{\n\tglGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &rmlui_output_framebuffer);\n")
+-  ffcc_patch(gl3_src RmlUi_Renderer_GL3.cpp "// Draw to backbuffer\n\tglBindFramebuffer(GL_FRAMEBUFFER, 0);"
+-    "// Draw to backbuffer\n\tglBindFramebuffer(GL_FRAMEBUFFER, GLuint(rmlui_output_framebuffer));")
+-  ffcc_write_patched(gl3_src ${CMAKE_CURRENT_BINARY_DIR}/rmlui_gl3/RmlUi_Renderer_GL3.cpp)
+-
+-  add_library(rmlui_backend STATIC ${RMLUI_BACKENDS}/RmlUi_Platform_SDL.cpp
+-    ${CMAKE_CURRENT_BINARY_DIR}/rmlui_gl3/RmlUi_Renderer_GL3.cpp)
+-  target_include_directories(rmlui_backend PUBLIC ${RMLUI_BACKENDS})
+-  target_compile_definitions(rmlui_backend PUBLIC RMLUI_SDL_VERSION_MAJOR=3
+-    PRIVATE RMLUI_GL3_CUSTOM_LOADER="frontend/glad/glad.h")
+-  target_link_libraries(rmlui_backend PUBLIC RmlUi::RmlUi SDL3::SDL3 PRIVATE melonds_core)
+-  foreach(t freetype rmlui_core rmlui_debugger rmlui_backend)  # third-party code: no warnings
+-    if(TARGET ${t})
+-      target_compile_options(${t} PRIVATE $<IF:$<BOOL:${MSVC}>,/w,-w>)
+-    endif()
+-  endforeach()
+ endif()

@@ -1,6 +1,6 @@
 #pragma once
 
-// AES-128 in CBC mode (FIPS 197, NIST SP 800-38A): what the Wii's discs are encrypted with (see wii_disc.hpp). Decryption
+// AES-128 in CBC mode (FIPS 197, NIST SP 800-38A). Decryption
 // is table driven, as fast as is useful for reading a disc; encryption is the plain byte-wise cipher (only the tests, which
 // build a disc of their own, need it).
 

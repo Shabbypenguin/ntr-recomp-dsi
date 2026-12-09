@@ -49,6 +49,65 @@ Sha1Digest sha1(std::span<const uint8_t> data) {
     return out;
 }
 
+// [MODS] HMAC-SHA1 (RFC 2104) implemented directly over sha1_block to avoid temporary buffer allocations.
+Sha1Digest hmac_sha1(std::span<const uint8_t> key, std::span<const uint8_t> data) {
+    uint8_t k_pad[64] = {};
+    if (key.size() > 64) {
+        Sha1Digest kh = sha1(key);
+        std::memcpy(k_pad, kh.data(), kh.size());
+    } else if (!key.empty()) {
+        std::memcpy(k_pad, key.data(), key.size());
+    }
+
+    uint8_t ipad[64], opad[64];
+    for (size_t i = 0; i < 64; i++) {
+        ipad[i] = k_pad[i] ^ 0x36;
+        opad[i] = k_pad[i] ^ 0x5c;
+    }
+
+    uint32_t hi[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
+    sha1_block(hi, ipad);
+    size_t full = data.size() / 64;
+    for (size_t i = 0; i < full; i++) sha1_block(hi, data.data() + i * 64);
+
+    uint8_t tail[128] = {};
+    size_t rem = data.size() % 64;
+    if (rem) std::memcpy(tail, data.data() + full * 64, rem);
+    tail[rem] = 0x80;
+    size_t tail_len = rem < 56 ? 64 : 128;
+    uint64_t ibits = uint64_t(64 + data.size()) * 8;
+    for (int i = 0; i < 8; i++) tail[tail_len - 1 - i] = uint8_t(ibits >> (i * 8));
+    for (size_t off = 0; off < tail_len; off += 64) sha1_block(hi, tail + off);
+
+    uint8_t inner_digest[20];
+    for (int i = 0; i < 5; i++)
+        for (int j = 0; j < 4; j++) inner_digest[i * 4 + j] = uint8_t(hi[i] >> (24 - j * 8));
+
+    uint32_t ho[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
+    sha1_block(ho, opad);
+    uint8_t otail[64] = {};
+    std::memcpy(otail, inner_digest, 20);
+    otail[20] = 0x80;
+    uint64_t obits = uint64_t(64 + 20) * 8;
+    for (int i = 0; i < 8; i++) otail[63 - i] = uint8_t(obits >> (i * 8));
+    sha1_block(ho, otail);
+
+    Sha1Digest out;
+    for (int i = 0; i < 5; i++)
+        for (int j = 0; j < 4; j++) out[i * 4 + j] = uint8_t(ho[i] >> (24 - j * 8));
+    return out;
+}
+
+// [MODS] Standard NDS CRC-16 (initial 0xFFFF, reflected poly 0xA001).
+uint16_t crc16_modbus(std::span<const uint8_t> data) {
+    uint16_t crc = 0xFFFF;
+    for (uint8_t b : data) {
+        crc ^= b;
+        for (int i = 0; i < 8; i++) crc = (crc & 1) ? uint16_t((crc >> 1) ^ 0xA001u) : uint16_t(crc >> 1);
+    }
+    return crc;
+}
+
 std::string to_hex(std::span<const uint8_t> bytes) {
     static const char digits[] = "0123456789abcdef";
     std::string s;

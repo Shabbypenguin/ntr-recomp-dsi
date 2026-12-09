@@ -1,6 +1,8 @@
 // The ARM7 as recompiled code (see arm7core.hpp, docs/ARM7.md).
 #include "arm7core.hpp"
 
+// [ARM7-WIN] Explicit <algorithm> include for std::sort / std::fill on MSVC/clang-cl STL.
+#include <algorithm>
 #include <cstring>
 
 namespace ntr {
