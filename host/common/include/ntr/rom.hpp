@@ -39,7 +39,7 @@ std::vector<uint8_t> lz11_compress(std::span<const uint8_t> raw);
 
 struct RomHeader {
     std::string title;       // 12 chars, trailing NULs stripped
-    std::string game_code;   // e.g. "KQ9E" (or "CFIE"/"CFIP" for the predecessor dumps)
+    std::string game_code;   // e.g. "KQ9E"
     std::string maker_code;  // e.g. "GD"
     uint8_t unit_code = 0;
     uint8_t device_capacity = 0;

@@ -27,10 +27,6 @@ std::string crc32_hex(uint32_t crc) {
 }
 
 static const KnownRom kKnownRoms[] = {
-    {"1df23d5a3a655bdd587c360b581202931d0f66e1", "86c071f1", "CFIE", "USA",
-     "Final Fantasy Crystal Chronicles - Echoes of Time (USA) (En,Fr,Es)", true},
-    {"18f7004f74c83feba40f003641ec00571e52a301", "2dbad135", "CFIP", "Europe",
-     "Final Fantasy Crystal Chronicles - Echoes of Time (Europe) (En,Fr,De,Es)", true},
     {"e0a0086df319f4a921111083fbea18a66527a801", "0eee2777", "KQ9E", "USA",
      "The Legend of Zelda - Four Swords Anniversary Edition (USA) (KQ9E)", true},
 };
