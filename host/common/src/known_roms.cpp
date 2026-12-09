@@ -31,6 +31,8 @@ static const KnownRom kKnownRoms[] = {
      "Final Fantasy Crystal Chronicles - Echoes of Time (USA) (En,Fr,Es)", true},
     {"18f7004f74c83feba40f003641ec00571e52a301", "2dbad135", "CFIP", "Europe",
      "Final Fantasy Crystal Chronicles - Echoes of Time (Europe) (En,Fr,De,Es)", true},
+    {"e0a0086df319f4a921111083fbea18a66527a801", "0eee2777", "KQ9E", "USA",
+     "The Legend of Zelda - Four Swords Anniversary Edition (USA) (KQ9E)", true},
 };
 
 std::span<const KnownRom> known_roms() { return kKnownRoms; }
