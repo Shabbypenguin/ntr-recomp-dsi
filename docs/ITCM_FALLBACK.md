@@ -2,6 +2,8 @@
 
 Investigation of the **209,456** ARM9 interpreted instructions recorded by `NTR_INTERP_CENSUS` over 9,000 frames. **Read-only finding** — no changes were made to the interpreter, recompiler, or `kq9e/config/functions.txt`.
 
+**Update (superseding the recommendation below):** master now handles these CRT0 boot stubs natively, using return-address guards — the guards work around exactly the address-reuse hazard identified below. Measured over 9,000 frames, ARM9 interpreted execution is now zero (`cpu=ARM9 execute_calls=0 total_instructions=0`), and ARM7 is down to 327 instructions of power-on trampoline. The reasoning that recompiling by address is unsafe still stands; the interpreter remains only as a safety net for unseeded paths.
+
 ## Summary
 
 | Question | Finding |
@@ -10,7 +12,7 @@ Investigation of the **209,456** ARM9 interpreted instructions recorded by `NTR_
 | **Why does it run through the interpreter?** | `Entry` calls `0x01ff8000` (twice) and `0x01ff801c` (once) via `blx r2`. Neither address is in `kq9e/config/functions.txt`, so `RuntimeImpl::call()` falls through to `RuntimeImpl::interpret()`. |
 | **What about the `0x01ff8020..0x01ff8038` overlap?** | `0x01ff8020` in `functions.txt` (`d0 a`) is the **post-autoload** ITCM function. During boot, `Entry` temporarily overwrites `0x01ff801c..0x01ff804f` (52 bytes) with a different handshake stub, enters at `0x01ff801c`, and executes straight through `0x01ff8020..0x01ff8038` inside the interpreter. |
 | **Is it fixed across routes?** | **Yes.** `warp2p-green.txt` and `warp2p-red.txt` produce the exact same 15 PCs, call counts, and total (**`209,456`**). |
-| **Recommendation** | **(c) Keep interpreted as a boot-only, bounded shim** (do **not** seed `0x01ff8000` or `0x01ff801c` in `functions.txt`). |
+| **Recommendation** | **(c) Keep interpreted as a boot-only, bounded shim** (do **not** seed `0x01ff8000` or `0x01ff801c` in `functions.txt`) — **superseded by later work:** master now handles the stubs natively using return-address guards, with ARM9 interpreted execution measured at zero over 9,000 frames; the interpreter remains only as a safety net for unseeded paths. |
 
 ## 1. What is actually at `0x01ff8000..0x01ff8038` when it executes
 
@@ -79,8 +81,8 @@ The runtime log confirms the 3 entries happen once at boot:
 
 ## 5. Verdict
 
-**Recommendation: (c) Keep interpreted as a boot-only, bounded shim.**
+**Recommendation at the time: (c) Keep interpreted as a boot-only, bounded shim — superseded by later work (see Update at the top).**
 
 - **(a) Seed/recompile by address: No.** Unsafe. `0x01ff8000..0x01ff801f` is zeros in the autoload image, and `0x01ff8020..0x01ff804f` is overwritten with different code before the autoloader runs. Address-only seeding cannot safely distinguish the temporary CRT0 stub from the permanent ITCM function.
 - **(b) HLE: Possible later, low priority.** One could hook the three call sites in `Entry` (`0x02004884`, `0x020048b8`, `0x020048ec`) to bypass ITCM execution entirely, but exact boot-cycle timing matters (as seen with ARM7 SWIs `0x1C` and `0x0E`).
-- **(c) Leave as-is (recommended):** This is a **strictly boot-only, bounded, deterministic 209,456-instruction handshake** (~0.2% of total boot/gameplay cost, 0 instructions after `Entry` finishes). Combined with ARM7's 327-instruction boot trampoline (`0x03800000`, `0x0380fb78`), the interpreter is **zero game code** across 9,000 frames on both routes.
+- **(c) Leave as-is (recommended at the time):** This is a **strictly boot-only, bounded, deterministic 209,456-instruction handshake** (~0.2% of total boot/gameplay cost, 0 instructions after `Entry` finishes). Combined with ARM7's 327-instruction boot trampoline (`0x03800000`, `0x0380fb78`), the interpreter is **zero game code** across 9,000 frames on both routes. **Superseded:** master now handles the stubs natively via return-address guards, so this is no longer the mechanism in use — ARM9 interpreted execution measures zero (`cpu=ARM9 execute_calls=0 total_instructions=0`) and the interpreter remains only as a safety net for unseeded paths.

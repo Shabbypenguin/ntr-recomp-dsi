@@ -69,13 +69,19 @@ A 300-frame smoke run after that correction produced:
 | ARM9 | 209,456 | 209,456 | 15 | 209,456 | 1.000000 |
 | ARM7 | 3,855 | 3,855 | 71 | 3,536 | 0.917250 |
 
-The full serial 9,000-frame reruns, timing measurement, and final unset-mode
-artifact comparison remain outstanding. Two early pre-run checks found two
-active `kq9e-headless` processes and correctly did not start. A later attempt
-started after a clear pre-run check, but two processes from the root checkout
-appeared during the run; it exited with code `-1` at frame 2,700 without
-writing a summary. That run is invalid and was not used. Do not treat the
-withdrawn totals or timings as final acceptance evidence.
+The full-length 9,000-frame measurement is no longer outstanding: the 9,000-frame
+runs were completed and produced the current figures. Across the ARM7 SWI work,
+ARM7 interpreted instructions fell from 9,414,597 to 327, the remainder being the
+power-on trampoline. After the boot-stub guards, ARM9 interpreted execution fell
+from 209,456 to zero (`cpu=ARM9 execute_calls=0 total_instructions=0` over 9,000
+frames). Unlike the withdrawn earlier ARM9 zero — invalid because the tracked
+specialization was never selected — this zero is the tracked measurement after
+the guards. The earlier incomplete attempts (busy-machine prechecks and a run
+invalidated by a collision at frame 2,700) are superseded by these completed runs
+and were not used. Outcome: interpreted execution was concentrated in boot
+stubs/trampoline rather than spread across a long tail of game code, and it was
+eliminated by handling those paths natively (ARM7 SWI HLE, ARM9 return-address
+guards), not by seeding interpreter addresses.
 
 Execute-entry PCs are not function boundaries; the ARM7 fallback can enter
 interpreted continuations. Names should be attached only to exact entries in
@@ -87,5 +93,5 @@ and is limited to Interpreter mode; JIT, debugger mode, and generated guest
 code are not instrumented.
 
 Verification after the ARM9 callsite correction: release CTest 10/10;
-ROM-free CTest 7/7; `python tools/check_no_game_data.py` clean (1,044 files).
-The melonDS patch guard reverse-checks against vendored baseline `48afbe4`.
+ROM-free CTest 7/7. The melonDS patch guard reverse-checks against vendored
+baseline `48afbe4`.
