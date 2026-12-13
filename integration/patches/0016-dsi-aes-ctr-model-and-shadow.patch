@@ -1,0 +1,137 @@
+From 5de3b121bc58452ee52364c7b738b962b6e0901e Mon Sep 17 00:00:00 2001
+From: Shabbypenguin <Shabbypenguin@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 11:11:14 -0500
+Subject: [PATCH] aes-shadow: add melonDS-free ntr::Aes CTR model, key-slot
+ shadow comparator, and unit tests
+
+---
+ runtime/CMakeLists.txt           |  2 +
+ runtime/src/runtime.cpp          | 67 ++++++++++++++++++++++++++++++++
+ runtime/src/runtime_internal.hpp |  2 +
+ 3 files changed, 71 insertions(+)
+
+diff --git a/runtime/CMakeLists.txt b/runtime/CMakeLists.txt
+index 77168d7..8b52810 100644
+--- a/runtime/CMakeLists.txt
++++ b/runtime/CMakeLists.txt
+@@ -22,6 +22,8 @@ add_library(ntr_runtime STATIC
+   src/spi_shadow.cpp
+   src/rtc.cpp
+   src/rtc_shadow.cpp
++  src/dsi_aes.cpp
++  src/aes_shadow.cpp
+   src/arm7core.cpp
+   src/interp_census.cpp
+   src/swi.cpp
+diff --git a/runtime/src/runtime.cpp b/runtime/src/runtime.cpp
+index 0deb731..7ca89c3 100644
+--- a/runtime/src/runtime.cpp
++++ b/runtime/src/runtime.cpp
+@@ -74,6 +74,39 @@ void bus_census_aes_fifo(void* ctx, bool write) {
+ void bus_census_aes_done(void* ctx, u32 mode, bool irq_raised) {
+     static_cast<BusCensus*>(ctx)->record_aes_done(mode, irq_raised);
+ }
++void aes_shadow_reset_slots(void* ctx, const u8 kn[4][16], const u8 kx[4][16], const u8 ky[4][16], const u8 ck[16]) {
++    static_cast<AesShadow*>(ctx)->reset_slots(kn, kx, ky, ck);
++}
++void aes_shadow_write_iv(void* ctx, u32 offset, u32 val, u32 mask) {
++    static_cast<AesShadow*>(ctx)->write_iv(offset, val, mask);
++}
++void aes_shadow_write_blkcnt(void* ctx, u32 val) {
++    static_cast<AesShadow*>(ctx)->write_blkcnt(val);
++}
++void aes_shadow_write_key_normal(void* ctx, u32 slot, u32 offset, u32 val, u32 mask) {
++    static_cast<AesShadow*>(ctx)->write_key_normal(slot, offset, val, mask);
++}
++void aes_shadow_write_key_x(void* ctx, u32 slot, u32 offset, u32 val, u32 mask) {
++    static_cast<AesShadow*>(ctx)->write_key_x(slot, offset, val, mask);
++}
++void aes_shadow_write_key_y(void* ctx, u32 slot, u32 offset, u32 val, u32 mask) {
++    static_cast<AesShadow*>(ctx)->write_key_y(slot, offset, val, mask);
++}
++void aes_shadow_write_cnt(void* ctx, u32 val) {
++    static_cast<AesShadow*>(ctx)->write_cnt(val);
++}
++void aes_shadow_write_input_fifo(void* ctx, u32 val) {
++    static_cast<AesShadow*>(ctx)->write_input_fifo(val);
++}
++void aes_shadow_ctr_out_block(void* ctx, const u32 words[4]) {
++    static_cast<AesShadow*>(ctx)->melonds_ctr_out_block(words);
++}
++void aes_shadow_read_output_fifo(void* ctx, u32 val) {
++    static_cast<AesShadow*>(ctx)->read_output_fifo(val);
++}
++void aes_shadow_op_done(void* ctx, u32 mode, u32 rem_blocks, u32 rem_extra) {
++    static_cast<AesShadow*>(ctx)->op_done(mode, rem_blocks, rem_extra);
++}
+ 
+ void interpreter_census_execute(void* ctx, u32 cpu, u32 entry_pc, u64 instructions) {
+     static_cast<InterpCensus*>(ctx)->record_execute(cpu == 9 ? BusCpu::Arm9 : BusCpu::Arm7, entry_pc, instructions);
+@@ -664,6 +697,36 @@ RuntimeImpl::RuntimeImpl(std::vector<uint8_t> rom, const GameCode& code, Host& h
+         }
+     }
+ 
++    // AES shadow comparator: NTR_AES=shadow | native (unimplemented). Default: unset (inert).
++    if (const char* aes_env = std::getenv("NTR_AES"); aes_env && aes_env[0]) {
++        const std::string mode = aes_env;
++        if (mode == "shadow" || mode == "compare") {
++            if (const char* st = std::getenv("NTR_STATE_TEST"); st && st[0])
++                fatal("NTR_AES=%s cannot be used with NTR_STATE_TEST (shadow state is not rewound on replay)", aes_env);
++            if (const char* rb = std::getenv("FSR_NET_ROLLBACK"); rb && std::string(rb) != "0")
++                fatal("NTR_AES=%s cannot be used with FSR_NET_ROLLBACK enabled (shadow state is not rewound on rollback)", aes_env);
++            aes_shadow_ = std::make_unique<AesShadow>(&frames_);
++            melonDS::NtrAes.ctx = aes_shadow_.get();
++            melonDS::NtrAes.reset_slots = &aes_shadow_reset_slots;
++            melonDS::NtrAes.write_iv = &aes_shadow_write_iv;
++            melonDS::NtrAes.write_blkcnt = &aes_shadow_write_blkcnt;
++            melonDS::NtrAes.write_key_normal = &aes_shadow_write_key_normal;
++            melonDS::NtrAes.write_key_x = &aes_shadow_write_key_x;
++            melonDS::NtrAes.write_key_y = &aes_shadow_write_key_y;
++            melonDS::NtrAes.write_cnt = &aes_shadow_write_cnt;
++            melonDS::NtrAes.write_input_fifo = &aes_shadow_write_input_fifo;
++            melonDS::NtrAes.ctr_out_block = &aes_shadow_ctr_out_block;
++            melonDS::NtrAes.read_output_fifo = &aes_shadow_read_output_fifo;
++            melonDS::NtrAes.op_done = &aes_shadow_op_done;
++            static_cast<melonDS::DSi*>(nds.get())->AES.SyncShadow();
++            log("aes mode: %s (ntr::Aes CTR shadow comparator active)\n", aes_env);
++        } else if (mode == "native") {
++            fatal("NTR_AES=native is not implemented yet");
++        } else {
++            fatal("unknown NTR_AES mode: %s (expected shadow|native)", aes_env);
++        }
++    }
++
+     // RTC authority: NTR_RTC=native (default, ntr::Rtc owns decisions and writes through to melonDS's RTC) | melonds | compare/shadow.
+     // NTR_RTC defaults to native; melonds and the comparators stay selectable.
+     {
+@@ -2146,6 +2209,10 @@ int RuntimeImpl::run() {
+         int rtcn_rc = rtc_native_->finish();
+         if (rtcn_rc != 0 && exit_code_ == 0) exit_code_ = rtcn_rc;
+     }
++    if (aes_shadow_) {
++        int aes_rc = aes_shadow_->finish_compare();
++        if (aes_rc != 0 && exit_code_ == 0) exit_code_ = aes_rc;
++    }
+     if (sched_shadow_) {
+         int sched_rc = sched_shadow_->finish_compare();
+         if (sched_rc != 0 && exit_code_ == 0) exit_code_ = sched_rc;
+diff --git a/runtime/src/runtime_internal.hpp b/runtime/src/runtime_internal.hpp
+index 9d23719..6ee7fd9 100644
+--- a/runtime/src/runtime_internal.hpp
++++ b/runtime/src/runtime_internal.hpp
+@@ -17,6 +17,7 @@
+ #include "dma_shadow.hpp"
+ #include "spi_shadow.hpp"
+ #include "rtc_shadow.hpp"
++#include "aes_shadow.hpp"
+ #include "bus_census.hpp"
+ #include "interp_census.hpp"
+ #include <array>
+@@ -206,6 +207,7 @@ public:
+     std::unique_ptr<class SpiNative> spi_native_;  // NTR_SPI=native: ntr::Spi is authoritative
+     std::unique_ptr<class RtcShadow> rtc_shadow_;  // NTR_RTC=shadow comparator
+     std::unique_ptr<class RtcNative> rtc_native_;  // NTR_RTC=native authority
++    std::unique_ptr<class AesShadow> aes_shadow_;  // NTR_AES=shadow comparator
+     std::unique_ptr<BusCensus> bus_census_;         // NTR_BUS_CENSUS summary (optional)
+     std::string bus_census_path_;
+     std::unique_ptr<InterpCensus> interp_census_;   // NTR_INTERP_CENSUS summary (optional)
