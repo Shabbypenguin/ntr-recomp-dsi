@@ -445,7 +445,13 @@ void Arm7Core::interpret(u32 target, u32 stop) {
     const u32 a_target = target & ~1u;
     if (!(a_target < 0x00010000u || (a_target >= 0x02000000u && a_target < 0x04000000u)) || is_token(a_target))
         die("no code at this address", target, stop);
-    if (interp_seen_[target]++ == 0) log("ARM7 interpreter: first entry at %08x (returns to %08x)\n", target, stop);
+    const bool quiet = std::getenv("NTR_INTERP_QUIET") != nullptr;
+    // Boot trampolines: excluded by address range (they are the same instructions every boot).
+    const u32 ta = target & ~1u;
+    const bool boot_trampoline = (ta >= 0x03800000u && ta <= 0x03800024u) ||
+                                  (ta >= 0x0380fb78u && ta <= 0x0380fb7cu);
+    if (interp_seen_[target]++ == 0 && !quiet && !boot_trampoline)
+        log("interpreter fallback: ARM7 pc=0x%08x (no recompiled code at this address)\n", target);
     interp_entries_++;
     const u32 ctrl = cpu.cpsr_ctrl, stop_sp = cpu.r[13];
     stop &= ~1u;
