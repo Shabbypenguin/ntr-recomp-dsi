@@ -526,7 +526,10 @@ void Arm7Core::interpret(u32 target, u32 stop) {
         // (What an IRQ entry by melonDS would overwrite, to undo it below.)
         const u32 old_r14 = a.R[14], old_irq[3] = {a.R_IRQ[0], a.R_IRQ[1], a.R_IRQ[2]};
         const bool was_irq_mode = (a.CPSR & 0x1F) == 0x12;
-        a.Execute<melonDS::CPUExecuteMode::Interpreter>();
+        if (nds_.InterpreterCensus.ctx)
+            a.Execute<melonDS::CPUExecuteMode::Interpreter, true>();
+        else
+            a.Execute<melonDS::CPUExecuteMode::Interpreter>();
         nds_.ARM7Target = saved;
         if ((a.CPSR & 0x1F) == 0x12 && pc_of() == 0x18 && !(a.CPSR & 0x20)) {
             // melonDS took an IRQ after the step (IRQs enabled here, maybe nested in an IRQ handler): undo the
@@ -634,7 +637,10 @@ void Arm7Core::bios_swi(u32 number, u32 pc) {
         nds_.ARM7Target = nds_.ARM7Timestamp + 1;
         const u8 irq = a.IRQ;
         a.IRQ = 0;
-        a.Execute<melonDS::CPUExecuteMode::Interpreter>();
+        if (nds_.InterpreterCensus.ctx)
+            a.Execute<melonDS::CPUExecuteMode::Interpreter, true>();
+        else
+            a.Execute<melonDS::CPUExecuteMode::Interpreter>();
         a.IRQ = irq;
         nds_.ARM7Target = saved;
         if (++steps > 50000000) die("BIOS call does not return", number, pc);

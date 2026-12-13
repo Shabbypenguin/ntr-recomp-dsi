@@ -54,43 +54,54 @@ hidden in an aggregate.
 The diagnostic must stop rather than ship if it perturbs guest behavior or
 requires instrumentation in the generated/recompiled fast path.
 
-## Plan
+## Results
 
-### Task 1: Collector and summary contract
+Measured on the 9,000-frame `warp2p-green.txt` route, using fresh copies of the
+same seed save and wireless slot 0. Two enabled runs emitted byte-identical
+summaries. ARM7 executed 9,414,597 interpreted instructions across 9,414,597
+Execute calls and 74 distinct entry PCs. The top 32 PCs account for 9,411,900
+instructions (99.9714%). ARM9 reported zero calls, instructions, and entry PCs.
+Both summaries have SHA-256
+`06415A6FB381F8C467BFF311463ADB4DDDC11AE2D57744132AB91BDB7DEC9C2F`.
 
-Add `InterpCensus::record_execute(cpu, entry_pc, instructions)` and
-deterministic `write_summary(out, error)`. Count Execute calls even when zero
-instructions were dispatched. Add ROM-free tests for CPU separation, totals,
-zero-instruction calls, deterministic ties, top-32 ranking/fraction, zero-use
-CPUs, and write failures. Add the test source to the existing `test_input`
-target so CTest remains 10/10 and 7/7.
+| CPU | Execute calls | Instructions | Distinct entry PCs | Top-32 instructions | Top-32 fraction |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ARM9 | 0 | 0 | 0 | 0 | 0.000000 |
+| ARM7 | 9,414,597 | 9,414,597 | 74 | 9,411,900 | 0.999714 |
 
-### Task 2: Optional observer lifecycle
+| ARM7 entry PC(s) | Calls and instructions per PC |
+| --- | ---: |
+| `00000008` | 427,763 |
+| `00001080`–`000010A8`, step 4 | 427,763 |
+| `00001154`–`0000116C`, step 4 | 427,763 |
+| `00002020`, `00002024`, `00002028` | 427,761 |
+| `000013C0`–`000013E4`, step 4 | 112 |
 
-Add a nullable observer to the melonDS `NDS` instance. `RuntimeImpl` creates
-the collector and installs its callback only when `NTR_INTERP_CENSUS` is set
-to a nonempty path; write the summary at teardown and fail loudly on sink
-errors.
+The first four rows are 22 hot PCs; the last row contains the remaining ten
+top-32 entries. The other 42 entry PCs together account for 2,697 instructions.
+No top-32 address has an exact name in `kq9e/config`; the report therefore
+retains raw addresses. This is a short set of hot PCs, not evidence for 22
+separate functions: Execute-entry PCs are not function boundaries, and the
+ARM7 fallback can enter interpreted continuations.
 
-### Task 3: Interpreter-loop accounting
+The unset run took 87.245 s; enabled runs took 87.108 s and 87.389 s (mean
+87.248 s). The ~3 ms mean difference is below run-to-run timing noise. With
+the sink unset, scheduler ledger, state hashes, LCD ledger, WAV, and audio
+buffers were byte-identical to the pre-change census-branch baseline.
 
-In `third_party/melonDS/src/ARM.cpp`, dispatch interpreter Execute calls to
-compile-time tracked or untracked loop specializations. The untracked loop
-has no counter or per-instruction branch; the tracked loop counts completed
-interpreter instruction dispatches locally and reports once per Execute call.
-Sample entry PC as `R[15] - (Thumb ? 2 : 4)`. Count Interpreter mode only, not
-JIT or debugger modes. Regenerate `third_party/melonds-local.patch` with
-`git diff 48afbe4 -- third_party/melonDS --output=third_party/melonds-local.patch`.
+| Artifact | SHA-256 |
+| --- | --- |
+| Scheduler ledger | `5ADA838189FD40E47CDB7844B0DB1F01901A8DD714D6BD5A8013D10451323A8C` |
+| State hashes | `CE08BDB4C4E8126C062CF57BCD76F5F6EA27DA22B92A8CA06BC1369F38D4F4C5` |
+| LCD ledger | `593BBB0E91D914138FD2EEFBB141326581213C8870E3B99047707A59771594BE` |
+| WAV | `C5CC416F9AFB41548A0AEBE7827BCADDD3D4DAF4A16728554B2FFE170F64E4D9` |
+| Audio buffers | `CA80934E89134249353D3D535F70415CE3609426D1682ACCCC8AFD4E3B20DAE0` |
 
-### Task 4: Baseline and measured acceptance
+The disabled specialization is compile-time untracked and has no per-
+instruction counter or branch. The observer is selected once per Execute call
+and is limited to Interpreter mode; JIT, debugger mode, and generated guest
+code are not instrumented.
 
-Before source changes, capture scheduler, state, LCD, WAV, and audio-buffer
-baselines from the census branch using the required route, slot, and fresh
-save copy. Build and run attribution twice serially; compare summaries and
-measure elapsed time. Use 3,000 frames only if 9,000 proves unreasonably slow,
-and document why. Compare sink-unset artifacts against the saved baseline.
-Annotate exact available function/config names and leave others as raw
-addresses. Record that Execute-entry PCs are not guaranteed function
-boundaries, especially for recompiled fallbacks that enter interpreted
-continuations. Finish with release CTest 10/10, ROM-free CTest 7/7, and
-`python tools/check_no_game_data.py`.
+Verification: release CTest 10/10; ROM-free CTest 7/7; `python
+tools/check_no_game_data.py` clean (1,044 files). The melonDS patch guard
+reverse-checks against vendored baseline `48afbe4`.
