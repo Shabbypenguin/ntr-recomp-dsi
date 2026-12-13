@@ -8,7 +8,7 @@ of this port, look at how it runs **recompiled ARM7 code alongside ARM9**.
 This is a Windows-tested work in progress, not a general DS compatibility
 claim. The observations below describe KQ9E (US Four Swords Anniversary
 Edition) and the routes we exercised. Follow symbols rather than line numbers;
-the implementation has already overtaken several of the investigation notes.
+the implementation has already superseded several of the investigation notes.
 
 ## Where this tree came from
 
