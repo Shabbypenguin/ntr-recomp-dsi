@@ -612,6 +612,12 @@ void Arm7Core::bios_swi(u32 number, u32 pc) {
         nds_.ARM7Timestamp = u64(cpu.cycles);
         if (arm7_hle_swi(nds_, number, r)) {
             for (int i = 0; i < 4; i++) cpu.r[i] = r[i];
+            if (number == 0x1C && nds_.ConsoleType == 1) {
+                // FreeBIOS TWL ARM7 SWI 0x1C executes 22 instructions (49 ARM7 cycles);
+                // keep exact cycle accounting so sound-driver timing stays byte-identical.
+                cpu.cycles += 49;
+                if (cpu.cycles >= cpu.next_event) poll();
+            }
             return;
         }
     }
