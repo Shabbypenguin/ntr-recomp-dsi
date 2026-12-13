@@ -11,7 +11,7 @@ This slice is **measurement only** — no emulation behavior was changed and no 
 | **SD/MMC host 0, port 1 (eMMC NAND)** | 524 commands, 11,988 RX (`6,135,952` B), 46 TX (`23,552` B) | **12,034 total transfers** — exact match to `Event_DSi_SDMMCTransfer` (12,034) |
 | **SD/MMC host 0, port 0 (SD card)** | 0 commands, 0 transfers | Completely unused |
 | **SD/MMC host 1 (SDIO)** | 0 commands, 0 transfers | Completely unused |
-| **DSi AES engine** | 243 ops, `384,960` blocks (`6,159,360` B), 0 IRQs | **100% AES-CTR (`mode=2`)**, `key_slot=0`, `in_dma=0`, `out_dma=16`; 1 op per `CMD18`/`CMD25` |
+| **DSi AES engine** | 243 ops, `384,960` blocks (`6,159,360` B), 0 IRQs | **100% AES-CTR (`mode=2`)**, `key_slot=3`, `in_dma=0`, `out_dma=16`; 1 op per `CMD18`/`CMD25` |
 | **Virtual NAND (`vnand.cpp`)** | `11,992` sector reads (`6,138,960` B), `46` writes (`23,552` B) | **98.5% of reads are `00000000.app`**; **100% of writes are `public.sav`** |
 | **Save flush (`take_save()`)** | 5 calls (`81,920` B) | 1 initial blank formatted save + 4 runtime flushes |
 
@@ -56,13 +56,15 @@ Every single AES operation uses the exact same configuration:
 
 | `mode` | `key_slot` | `in_dma` | `out_dma` | `irq_en` | `ops` | `zero_ops` | `blocks_req` | `blocks_proc` | `extra_req/proc` | `irqs` |
 |---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `2` (CTR) | `0` | `0` | `16` | `0` | `243` | `0` | `384,960` | `384,960` | `0 / 0` | `0` |
+| `2` (CTR) | `3` | `0` | `16` | `0` | `243` | `0` | `384,960` | `384,960` | `0 / 0` | `0` |
 
 - `fifo_reads = 1,539,840` (`384,960 × 4` words)
 - `fifo_writes = 1,539,840` (`384,960 × 4` words)
 - `aes_done = 243` (100% completion, 0 pending)
 - `ops = 243` matches `209 CMD18 + 34 CMD25 = 243` — one AES-CTR operation per NAND transfer, driven by ARM7 NDMA (`origin=NDMA` in the same census: `3,075,328` reads + `3,075,328` writes = `24,602,624` bytes).
-- **Unused AES paths:** CCM-Decrypt (`mode=0`), CCM-Encrypt (`mode=1`), `RemExtra > 0`, `key_slot != 0`, `irq_en=1`, and zero-block starts.
+- **Key slot correction:** the original census read the slot bits from `WriteCnt` unconditionally and recorded slot 0. melonDS only updates the active slot when bit 24 is set, and that bit is cleared on the writes that matter here, so every CTR operation uses key slot 3 — console-unique eMMC crypto.
+- **AES shadow:** compares 243 ops, all CTR, 0 mismatches, `tail_ops=0` — no non-block-multiple lengths occur in this game's data, so the partial-block path is covered only by unit tests (NIST SP 800-38A vectors plus 1/7/15/17/31/33/50-byte cases), not by gameplay.
+- **Unused AES paths:** CCM-Decrypt (`mode=0`), CCM-Encrypt (`mode=1`), `RemExtra > 0`, `key_slot != 3`, `irq_en=1`, and zero-block starts.
 
 ## 3. Virtual NAND Boundary (`vnand.cpp` + `melon_platform.cpp`)
 
@@ -106,7 +108,7 @@ Today, every byte of `00000000.app` and `public.sav` is **encrypted in `vnand.cp
 ### Minimum native facade to keep KQ9E booting, loading, and saving
 1. **Keep `vnand` as the logical title/save store** (`app` + `save` + `save_dirty`/`take_save`), optionally dropping the redundant encrypt-then-decrypt when a native storage facade takes over.
 2. **Minimal eMMC SD host (`host=0, port=1`)**: handle the 16 observed commands (init sequence `0/2/3/ACMD6/7/8/9/ACMD13/16/ACMD41/ACMD42/ACMD51/55`, `CMD13`, `CMD18` multi-block read, `CMD25` multi-block write), `DATA32` FIFO, and `IRQ2_DSi_SDMMC` (`bit 2`, `bit 24`, `data32`).
-3. **Minimal AES-CTR engine**: `mode=2` only (`ProcessBlock_CTR`), `key_slot=0`, NDMA `0x2A`/`0x2B` handshakes, `Cnt` bit 31 busy clear. (CCM-Decrypt, CCM-Encrypt, `RemExtra`, and `IRQ2_DSi_AES` are unused.)
+3. **Minimal AES-CTR engine**: `mode=2` only (`ProcessBlock_CTR`), `key_slot=3`, NDMA `0x2A`/`0x2B` handshakes, `Cnt` bit 31 busy clear. (CCM-Decrypt, CCM-Encrypt, `RemExtra`, and `IRQ2_DSi_AES` are unused.)
 4. **Or, higher-level shortcut**: once the ARM7 NAND driver calls are identified, bypass the entire SD/AES/FAT16 encrypt-decrypt round-trip and serve plaintext reads/writes directly from `vnand`'s `app`/`save` buffers — eliminating `6.15M` NDMA bus events and `384,960` AES block ops per 9,000 frames.
 
 ### Deletion candidates once the facade exists
