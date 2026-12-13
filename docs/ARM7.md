@@ -1,6 +1,6 @@
 # Recompiling the ARM7: plan and findings
 
-Status: Done (C1–C4 complete; verified on Linux and Windows).
+Status: Done (C1–C4 complete; verified on Windows — Linux is unverified in this project).
 Recompiled ARM7 is enabled by default when ARM7 functions are present; `NTR_ARM7=interp` (full interpreter) and `NTR_ARM7_INTERP=lo-hi` (per-function bisection) remain available as debug fallbacks alongside `Arm7Core::interpret` for unseeded boot stubs.
 
 ## Why
@@ -36,8 +36,8 @@ from DSi work RAM at 0x037C3000-0x037CC000 (the sound driver, by its place in th
   arm7i0 66, arm7i1 1,351), about 93,000 instructions, no warnings. Its presence switches ARM7 recompiling on.
 - Done: `Module::v4` (PC loads LDR/LDM/POP don't interwork), ARM7 modules (kModArm7, kModArm7Static, kModArm7iBase+n),
   `Rom::load_arm7` (shared SDK binary parser), DSi blocks by `twl_blocks` (also used for the ARM9i), static targets
-  never cross CPUs, separate runtime index (`functions7_`). The game is unchanged (ARM7 still interpreted; frame hashes
-  identical).
+  never cross CPUs, separate runtime index (`functions7_`). The game is unchanged (measured while the ARM7 was still
+  interpreted; frame hashes identical. Recompiled ARM7 is now the default — see the status line above).
 
 ## C3. Runtime
 
