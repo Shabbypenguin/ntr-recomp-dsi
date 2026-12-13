@@ -13,6 +13,9 @@ class InterpCensus {
   public:
     void record_execute(BusCpu cpu, uint32_t entry_pc, uint64_t instructions);
     bool write_summary(std::ostream& out, std::string& error) const;
+    uint64_t distinct(BusCpu cpu) const;
+    uint64_t calls(BusCpu cpu) const;
+    uint64_t instructions(BusCpu cpu) const;
 
   private:
     struct Counts {

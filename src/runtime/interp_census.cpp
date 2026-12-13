@@ -27,6 +27,22 @@ void InterpCensus::record_execute(BusCpu cpu, uint32_t entry_pc, uint64_t instru
     counts.instructions += instructions;
 }
 
+uint64_t InterpCensus::distinct(BusCpu cpu) const {
+    uint64_t n = 0;
+    for (const auto& kv : entries_) if (kv.first.first == cpu) n++;
+    return n;
+}
+uint64_t InterpCensus::calls(BusCpu cpu) const {
+    uint64_t n = 0;
+    for (const auto& kv : entries_) if (kv.first.first == cpu) n += kv.second.calls;
+    return n;
+}
+uint64_t InterpCensus::instructions(BusCpu cpu) const {
+    uint64_t n = 0;
+    for (const auto& kv : entries_) if (kv.first.first == cpu) n += kv.second.instructions;
+    return n;
+}
+
 bool InterpCensus::write_summary(std::ostream& out, std::string& error) const {
     error.clear();
     if (overflow_) {
