@@ -107,30 +107,42 @@ void Arm7Core::map_pages() {
 }
 
 u32 Arm7Core::bus_read32(u32 a) {
+    melonDS::NtrBusOriginScope origin(melonDS::NtrBusOrigin_CpuSlow);
+    if (rt_.bus_census_) rt_.bus_census_->record_slow_path(BusCpu::Arm7, 4, BusDirection::Read, a);
     nds_.ARM7Timestamp = u64(cpu.cycles);
     const u32 v = nds_.ARM7Read32(a);
     return v;
 }
 u32 Arm7Core::bus_read16(u32 a) {
+    melonDS::NtrBusOriginScope origin(melonDS::NtrBusOrigin_CpuSlow);
+    if (rt_.bus_census_) rt_.bus_census_->record_slow_path(BusCpu::Arm7, 2, BusDirection::Read, a);
     nds_.ARM7Timestamp = u64(cpu.cycles);
     const u32 v = nds_.ARM7Read16(a);
     return v;
 }
 u32 Arm7Core::bus_read8(u32 a) {
+    melonDS::NtrBusOriginScope origin(melonDS::NtrBusOrigin_CpuSlow);
+    if (rt_.bus_census_) rt_.bus_census_->record_slow_path(BusCpu::Arm7, 1, BusDirection::Read, a);
     nds_.ARM7Timestamp = u64(cpu.cycles);
     return nds_.ARM7Read8(a);
 }
 void Arm7Core::bus_write32(u32 a, u32 v) {
+    melonDS::NtrBusOriginScope origin(melonDS::NtrBusOrigin_CpuSlow);
+    if (rt_.bus_census_) rt_.bus_census_->record_slow_path(BusCpu::Arm7, 4, BusDirection::Write, a);
     nds_.ARM7Timestamp = u64(cpu.cycles);
     nds_.ARM7Write32(a, v);
     after_io_write(a);
 }
 void Arm7Core::bus_write16(u32 a, u32 v) {
+    melonDS::NtrBusOriginScope origin(melonDS::NtrBusOrigin_CpuSlow);
+    if (rt_.bus_census_) rt_.bus_census_->record_slow_path(BusCpu::Arm7, 2, BusDirection::Write, a);
     nds_.ARM7Timestamp = u64(cpu.cycles);
     nds_.ARM7Write16(a, u16(v));
     after_io_write(a);
 }
 void Arm7Core::bus_write8(u32 a, u32 v) {
+    melonDS::NtrBusOriginScope origin(melonDS::NtrBusOrigin_CpuSlow);
+    if (rt_.bus_census_) rt_.bus_census_->record_slow_path(BusCpu::Arm7, 1, BusDirection::Write, a);
     nds_.ARM7Timestamp = u64(cpu.cycles);
     nds_.ARM7Write8(a, u8(v));
     after_io_write(a);
