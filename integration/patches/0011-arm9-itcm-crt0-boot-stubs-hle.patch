@@ -1,0 +1,125 @@
+From b822d087bed8f0e69a21fc445c69593814b4cfe4 Mon Sep 17 00:00:00 2001
+From: Shabbypenguin <Shabbypenguin@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 11:57:24 -0500
+Subject: [PATCH] runtime: HLE pre-autoload ARM9 ITCM boot stubs (ARM9 interp
+ 209,456 -> 0)
+
+---
+ runtime/src/runtime.cpp | 104 ++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 104 insertions(+)
+
+diff --git a/runtime/src/runtime.cpp b/runtime/src/runtime.cpp
+index 58d3cbf..eb6a435 100644
+--- a/runtime/src/runtime.cpp
++++ b/runtime/src/runtime.cpp
+@@ -1780,6 +1780,110 @@ const NtrFuncEntry* RuntimeImpl::lookup(u32 target) {
+ 
+ void RuntimeImpl::call(u32 target) {
+     if (is_token(target)) fatal("call to suspended-thread token %08x (lr %08x)", target, cpu.r[14]);
++    // Pre-autoload NitroSDK CRT0 boot stubs copied temporarily into ITCM by Entry (0x02004800..0x02004a27).
++    // Guarded by Entry's exact return addresses so post-autoload callers at the same ITCM addresses can never match.
++    const u32 lr = cpu.r[14];
++    if (target == 0x01ff8000u && lr == 0x02004888u) {
++        // Wait-for-ARM7-increment stub (0x01ff8000..0x01ff8024, 25 steps, 868 cycles on interpreter).
++        const u32 r0 = cpu.r[0];
++        const u32 r1 = cpu.r[1];
++        const auto step_cyc = [&](int64_t n) {
++            cpu.cycles += n;
++            if (cpu.cycles >= cpu.next_event) poll();
++        };
++        const u32 r2 = ntr_rd16(&cpu, r1);
++        step_cyc(66);
++        u32 r3 = ntr_rd16(&cpu, r0);
++        step_cyc(64);
++        u32 r12 = r2;
++        for (;;) {
++            r3 = (r3 + 1u) & 0xFFFFu;
++            step_cyc(1);
++            ntr_wr16(&cpu, r0, u16(r3));
++            step_cyc(64);
++            r12 = ntr_rd16(&cpu, r1);
++            step_cyc(64);
++            step_cyc(1);  // cmp r2, r12
++            if (r12 != r2) {
++                step_cyc(1);  // beq not taken
++                break;
++            }
++            step_cyc(2);  // beq taken
++        }
++        r3 = (r3 + 1u) & 0xFFFFu;
++        step_cyc(1);
++        ntr_wr16(&cpu, r0, u16(r3));
++        step_cyc(64);
++        step_cyc(146);  // bx lr
++        cpu.r[2] = r2;
++        cpu.r[3] = r3;
++        cpu.r[12] = r12;
++        return;
++    }
++    if (target == 0x01ff8000u && lr == 0x020048bcu) {
++        // Poll-and-delay loop stub (0x01ff8000..0x01ff8018, 28 bytes copied from 0x02004fc8).
++        // Normal ldrh costs 64 cycles (116 cycles/iter). Entry and each poll() resume call
++        // ARMv5::JumpTo(), whose pipeline refill adds +2 cycles to the next instruction.
++        const u32 r0 = cpu.r[0];
++        const u32 r1 = cpu.r[1];
++        bool refilled = true;
++        const auto step_cyc = [&](int64_t n) {
++            cpu.cycles += n + (refilled ? 2 : 0);
++            refilled = false;
++            if (cpu.cycles >= cpu.next_event) {
++                poll();
++                refilled = true;
++            }
++        };
++        u32 r2 = 0;
++        u32 r3 = cpu.r[3];
++        for (;;) {
++            r2 = ntr_rd16(&cpu, r0);
++            step_cyc(64);  // ldrh r2, [r0]
++            step_cyc(1);   // cmp r1, r2
++            if (r2 == r1) {
++                step_cyc(144);  // bxeq lr back to Main RAM (same 144-cycle return as Call 1)
++                break;
++            }
++            step_cyc(1);  // bxeq not taken
++            r3 = 16;
++            step_cyc(1);  // mov r3, #16
++            while (r3 > 0) {
++                r3--;
++                step_cyc(1);           // subs r3, r3, #1
++                step_cyc(r3 ? 2 : 1);  // bne 01ff8010
++            }
++            step_cyc(2);  // b 01ff8000
++        }
++        cpu.r[2] = r2;
++        cpu.r[3] = r3;
++        cpu.n = 0;
++        cpu.z = 1;
++        cpu.c = 1;
++        cpu.v = 0;
++        return;
++    }
++    if (target == 0x01ff801cu && lr == 0x020048f0u) {
++        // SCFG_SetARM9Clock stub (0x01ff801c..0x01ff804f, 52 bytes copied from 0x02005030).
++        const u32 r0 = cpu.r[0];
++        u32 r1 = cpu.r[1];
++        const u32 r3 = 0x04004004u;  // REG_SCFG_CLK
++        const u32 old = ntr_rd16(&cpu, r3);
++        const u32 want = (r0 != 0) ? (old | 1u) : (old & ~1u);
++        if (old == want) {
++            cpu.cycles += 184;
++        } else {
++            ntr_wr16(&cpu, r3, u16(want));
++            while (int32_t(r1) >= 0) r1 -= 4u;
++            cpu.cycles += 184;
++        }
++        cpu.r[0] = old & 1u;
++        cpu.r[1] = r1;
++        cpu.r[2] = old;
++        cpu.r[3] = r3;
++        if (cpu.cycles >= cpu.next_event) poll();
++        return;
++    }
+     const NtrFuncEntry* e = lookup(target);
+     if (!e) {
+         if (target == kBiosIrqReturn || target == kHleCallReturn)
