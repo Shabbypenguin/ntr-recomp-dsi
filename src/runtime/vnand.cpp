@@ -448,6 +448,11 @@ void write(uint64_t offset, const uint8_t* in, uint64_t len) {
 }
 
 bool save_dirty() { return g.dirty; }
+const std::vector<uint8_t>& save_image() { return g.save; }
+void restore_save(const std::vector<uint8_t>& img, bool dirty) {
+    g.save = img;
+    g.dirty = dirty;
+}
 std::vector<uint8_t> take_save() {
     g.dirty = false;
     if (g.stats_enabled) {

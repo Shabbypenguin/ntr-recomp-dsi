@@ -27,6 +27,8 @@ void write(uint64_t offset, const uint8_t* in, uint64_t len);
 // public.sav: whether the game changed it since the last take_save(), and its current contents.
 bool save_dirty();
 std::vector<uint8_t> take_save();
+const std::vector<uint8_t>& save_image();
+void restore_save(const std::vector<uint8_t>& img, bool dirty);
 
 enum class Region : uint8_t {
     Mbr = 0,

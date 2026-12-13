@@ -1,0 +1,44 @@
+From 18a813d12bafb8ece89cb74a903851c62fe5a891 Mon Sep 17 00:00:00 2001
+From: Shabbypenguin <Shabbypenguin@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 15:28:02 -0500
+Subject: [PATCH] rollback: snapshot vnand save image and dirty flag
+
+---
+ runtime/src/runtime.cpp          | 3 +++
+ runtime/src/runtime_internal.hpp | 2 ++
+ 2 files changed, 5 insertions(+)
+
+diff --git a/runtime/src/runtime.cpp b/runtime/src/runtime.cpp
+index c07db7f..b1001a4 100644
+--- a/runtime/src/runtime.cpp
++++ b/runtime/src/runtime.cpp
+@@ -2343,6 +2343,8 @@ void RuntimeImpl::do_save(State& s) {
+     s.touch_y = touch_y_;
+     s.frames = frames_;
+     if (arm7_) arm7_->save(s.arm7);
++    s.vnand_save = vnand::save_image();
++    s.vnand_dirty = vnand::save_dirty();
+     if (spu_shadow_) s.spu_shadow_state = spu_shadow_->save_state();
+     s.spu_out_state = spu_out_.save_state();
+     s.valid = true;
+@@ -2443,6 +2445,7 @@ void RuntimeImpl::do_load(const State& s) {
+     g_wrtrace_frame = frames_;
+     map_pages();  // memory banking may differ (VRAM, WRAM)
+     if (arm7_) arm7_->load(s.arm7);
++    vnand::restore_save(s.vnand_save, s.vnand_dirty);
+     if (spu_shadow_ && !s.spu_shadow_state.empty()) spu_shadow_->load_state(s.spu_shadow_state.data(), s.spu_shadow_state.size());
+     if (!s.spu_out_state.empty()) spu_out_.load_state(s.spu_out_state.data(), s.spu_out_state.size());
+     state_restored_ = true;
+diff --git a/runtime/src/runtime_internal.hpp b/runtime/src/runtime_internal.hpp
+index f5001b1..de19ebf 100644
+--- a/runtime/src/runtime_internal.hpp
++++ b/runtime/src/runtime_internal.hpp
+@@ -135,6 +135,8 @@ struct ntr::Runtime::State {
+     int frames_unread = 0, touch_x = -1, touch_y = -1;
+     uint64_t frames = 0;
+     ntr::Arm7Saved arm7;  // the recompiled ARM7's context and fibers (when it runs)
++    std::vector<uint8_t> vnand_save;  // vnand save image (rollback-safe)
++    bool vnand_dirty = false;
+     std::vector<uint8_t> spu_shadow_state;  // native/compare SPU shadow decoder state
+     std::vector<uint8_t> spu_out_state;      // native SPU resampler (SpuOut) state
+     bool valid = false;
