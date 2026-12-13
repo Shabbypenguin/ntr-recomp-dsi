@@ -1,0 +1,101 @@
+From 0d868cf127742161d67fbda496cfd4bd33a707ea Mon Sep 17 00:00:00 2001
+From: Shabbypenguin <Shabbypenguin@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 05:15:50 -0500
+Subject: [PATCH] Add opt-in interpreter execution attribution
+
+---
+ runtime/CMakeLists.txt           |  1 +
+ runtime/src/runtime.cpp          | 25 ++++++++++++++++++++++++-
+ runtime/src/runtime_internal.hpp |  3 +++
+ 3 files changed, 28 insertions(+), 1 deletion(-)
+
+diff --git a/runtime/CMakeLists.txt b/runtime/CMakeLists.txt
+index 947c9d3..77168d7 100644
+--- a/runtime/CMakeLists.txt
++++ b/runtime/CMakeLists.txt
+@@ -23,6 +23,7 @@ add_library(ntr_runtime STATIC
+   src/rtc.cpp
+   src/rtc_shadow.cpp
+   src/arm7core.cpp
++  src/interp_census.cpp
+   src/swi.cpp
+   src/dsi_swi.cpp
+   src/vnand.cpp
+diff --git a/runtime/src/runtime.cpp b/runtime/src/runtime.cpp
+index 080a86f..8429b4f 100644
+--- a/runtime/src/runtime.cpp
++++ b/runtime/src/runtime.cpp
+@@ -50,6 +50,10 @@ void bus_census_access(void* ctx, u32 cpu, u32 width, bool write, u32 address, u
+ }
+ 
+ void bus_census_base_forward(void* ctx) { static_cast<BusCensus*>(ctx)->record_base_forward(); }
++
++void interpreter_census_execute(void* ctx, u32 cpu, u32 entry_pc, u64 instructions) {
++    static_cast<InterpCensus*>(ctx)->record_execute(cpu == 9 ? BusCpu::Arm9 : BusCpu::Arm7, entry_pc, instructions);
++}
+ } // namespace
+ 
+ void log(const char* fmt, ...) {
+@@ -341,6 +345,13 @@ RuntimeImpl::RuntimeImpl(std::vector<uint8_t> rom, const GameCode& code, Host& h
+         melonDS::NtrBusCensus.access = &bus_census_access;
+         melonDS::NtrBusCensus.base_forward = &bus_census_base_forward;
+     }
++    if (const char* path = std::getenv("NTR_INTERP_CENSUS"); path) {
++        if (!path[0]) fatal("NTR_INTERP_CENSUS is set but the output path is empty");
++        interp_census_path_ = path;
++        interp_census_ = std::make_unique<InterpCensus>();
++        nds->InterpreterCensus.ctx = interp_census_.get();
++        nds->InterpreterCensus.execute = &interpreter_census_execute;
++    }
+     nds->ARM7.SWIHook = [](melonDS::ARM* arm, u32 num, void* ud) -> bool {
+         auto* n = static_cast<RecompNDS*>(ud);
+         if (static const bool trace = std::getenv("NTR_SWI7_LOG") != nullptr; trace)
+@@ -696,6 +707,15 @@ RuntimeImpl::RuntimeImpl(std::vector<uint8_t> rom, const GameCode& code, Host& h
+ }
+ 
+ RuntimeImpl::~RuntimeImpl() {
++    if (interp_census_) {
++        std::ofstream out(interp_census_path_, std::ios::binary | std::ios::trunc);
++        if (!out) fatal("interpreter census: cannot open output sink");
++        std::string error;
++        if (!interp_census_->write_summary(out, error)) fatal("interpreter census: %s", error.c_str());
++        out.close();
++        if (!out) fatal("interpreter census: output sink write failed");
++        if (nds && nds->InterpreterCensus.ctx == interp_census_.get()) nds->InterpreterCensus = {};
++    }
+     if (bus_census_) {
+         if (melonDS::NtrBusCensus.origin_depth != 0 || melonDS::NtrBusCensus.dsi_depth != 0)
+             fatal("bus census: unbalanced melonDS bus scopes");
+@@ -946,7 +966,10 @@ void RuntimeImpl::advance() {
+                 static const bool samp = std::getenv("NTR_ARM7_PCS") != nullptr;
+                 const u32 pc_before = n.ARM7.R[15];
+                 const auto t_before = samp ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+-                n.ARM7.Execute<CPUExecuteMode::Interpreter>();
++                if (n.InterpreterCensus.ctx)
++                    n.ARM7.Execute<CPUExecuteMode::Interpreter, true>();
++                else
++                    n.ARM7.Execute<CPUExecuteMode::Interpreter>();
+                 if (samp) {  // where the ARM7's time goes (host time per call, by the page it started in)
+                     static std::map<u32, u64> hist;
+                     static u64 count = 0, calls = 0;
+diff --git a/runtime/src/runtime_internal.hpp b/runtime/src/runtime_internal.hpp
+index b80ba57..81caa71 100644
+--- a/runtime/src/runtime_internal.hpp
++++ b/runtime/src/runtime_internal.hpp
+@@ -17,6 +17,7 @@
+ #include "spi_shadow.hpp"
+ #include "rtc_shadow.hpp"
+ #include "bus_census.hpp"
++#include "interp_census.hpp"
+ #include <array>
+ #include <chrono>
+ #include <cstdint>
+@@ -179,6 +180,8 @@ public:
+     std::unique_ptr<class RtcShadow> rtc_shadow_;  // NTR_RTC=shadow comparator
+     std::unique_ptr<BusCensus> bus_census_;         // NTR_BUS_CENSUS summary (optional)
+     std::string bus_census_path_;
++    std::unique_ptr<InterpCensus> interp_census_;   // NTR_INTERP_CENSUS summary (optional)
++    std::string interp_census_path_;
+     bool skip_draw_ = false;
+     void set_cpu_speed(int multiplier) override { pending_cpu_speed_ = multiplier; }
+     unsigned render_between(double x) override;

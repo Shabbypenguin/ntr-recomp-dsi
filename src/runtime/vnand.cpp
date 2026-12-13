@@ -63,8 +63,25 @@ struct VNand {
     uint8_t key[16] = {};   // AES key bytes
     uint8_t iv[16] = {};    // big-endian counter base
     bool dirty = false;
+    bool stats_enabled = false;
+    Stats stats{};
 };
 VNand g;
+
+Region classify_lba(uint32_t lba) noexcept {
+    if (lba == 0) return Region::Mbr;
+    if (lba < kPartLba) return Region::BootGap;
+    if (lba >= kPartLba + kPartSectors) return Region::Other;
+    const uint32_t rel = lba - kPartLba;
+    if (rel == 0) return Region::Vbr;
+    if (rel >= kFatLba && rel < kRootLba) return Region::Fat;
+    if (rel >= kRootLba && rel < kDataLba) return Region::Root;
+    const uint32_t cl = 2 + (rel - kDataLba) / kSpc;
+    if (g.dirs.find(cl) != g.dirs.end()) return Region::Dir;
+    if (cl >= g.save_c0 && cl < g.save_c0 + g.save_n) return Region::Save;
+    if (cl >= g.app_c0 && cl < g.app_c0 + g.app_n) return Region::App;
+    return Region::Other;
+}
 
 void scramble(const uint8_t kx[16], const uint8_t ky[16], uint8_t out_le[16]) {
     // normal = ROL128((X ^ Y) + C, 42), all little-endian.
@@ -201,6 +218,7 @@ bool init(const std::vector<uint8_t>& rom, std::vector<uint8_t> save) {
         } else {
             g.save = blank_save(pub_size);
             g.dirty = true;  // hand the formatted save to the host
+            g.stats.blank_save_created = true;
         }
     }
 
@@ -260,6 +278,12 @@ bool init(const std::vector<uint8_t>& rom, std::vector<uint8_t> save) {
     fat_chain(g.app_c0, g.app_n);
 
     g.active = true;
+    g.stats.save_c0 = g.save_c0;
+    g.stats.save_n = g.save_n;
+    g.stats.app_c0 = g.app_c0;
+    g.stats.app_n = g.app_n;
+    g.stats.save_size = g.save.size();
+    g.stats.app_size = g.app.size();
     std::fprintf(stderr, "[vnand] virtual NAND: title %s/%s, app %zu bytes, save %zu bytes\n", hi8, lo8, g.app.size(), g.save.size());
     return true;
 }
@@ -290,6 +314,11 @@ void read_sector(uint32_t lba, uint8_t* out) {
         }
         run_end = lba + 1;
     }
+    if (g.stats_enabled) {
+        const bool ov = (g.overlay.find(lba) != g.overlay.end());
+        if (ov) ++g.stats.read_overlay_hits;
+        ++g.stats.read_sectors[static_cast<unsigned>(ov ? Region::Overlay : classify_lba(lba))];
+    }
     plain_sector(lba, out);
     if (encrypted(lba)) ctr_xcrypt(g.key, g.iv, uint64_t(lba) * kSector / 16, out, kSector);
 }
@@ -302,6 +331,7 @@ void write_sector(uint32_t lba, const uint8_t* in) {
         const uint32_t rel = lba - kPartLba;
         const uint32_t cl = 2 + (rel - kDataLba) / kSpc, off = ((rel - kDataLba) % kSpc) * kSector;
         if (cl >= g.save_c0 && cl < g.save_c0 + g.save_n) {
+            if (g.stats_enabled) ++g.stats.write_sectors[static_cast<unsigned>(Region::Save)];
             const uint64_t o = uint64_t(cl - g.save_c0) * kClusterBytes + off;
             if (o < g.save.size()) {
                 std::memcpy(g.save.data() + o, p, std::min<uint64_t>(kSector, g.save.size() - o));
@@ -310,6 +340,7 @@ void write_sector(uint32_t lba, const uint8_t* in) {
             return;
         }
     }
+    if (g.stats_enabled) ++g.stats.write_sectors[static_cast<unsigned>(classify_lba(lba))];
     g.overlay[lba].assign(p, p + kSector);
 }
 
@@ -376,8 +407,13 @@ bool active() { return g.active; }
 uint64_t size() { return kTotalBytes + kFooterSize; }
 
 void read(uint64_t offset, uint8_t* out, uint64_t len) {
+    if (g.stats_enabled) {
+        ++g.stats.read_calls;
+        g.stats.read_bytes += len;
+    }
     while (len) {
         if (offset >= kTotalBytes) {
+            if (g.stats_enabled) ++g.stats.read_sectors[static_cast<unsigned>(Region::Footer)];
             uint8_t f[kFooterSize];
             footer(f);
             const uint64_t o = offset - kTotalBytes;
@@ -396,6 +432,10 @@ void read(uint64_t offset, uint8_t* out, uint64_t len) {
 }
 
 void write(uint64_t offset, const uint8_t* in, uint64_t len) {
+    if (g.stats_enabled) {
+        ++g.stats.write_calls;
+        g.stats.write_bytes += len;
+    }
     while (len && offset < kTotalBytes) {
         const uint32_t lba = uint32_t(offset / kSector);
         const uint64_t o = offset % kSector, n = std::min<uint64_t>(len, kSector - o);
@@ -408,9 +448,21 @@ void write(uint64_t offset, const uint8_t* in, uint64_t len) {
 }
 
 bool save_dirty() { return g.dirty; }
+const std::vector<uint8_t>& save_image() { return g.save; }
+void restore_save(const std::vector<uint8_t>& img, bool dirty) {
+    g.save = img;
+    g.dirty = dirty;
+}
 std::vector<uint8_t> take_save() {
     g.dirty = false;
+    if (g.stats_enabled) {
+        ++g.stats.save_take_calls;
+        g.stats.save_bytes_taken += g.save.size();
+    }
     return g.save;
 }
+
+void set_stats_enabled(bool enabled) noexcept { g.stats_enabled = enabled; }
+Stats get_stats() noexcept { return g.stats; }
 
 }  // namespace ntr::vnand

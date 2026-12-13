@@ -1,0 +1,68 @@
+From 50d24c1c6c46bff97c733d01ba7f99a495fd864c Mon Sep 17 00:00:00 2001
+From: Shabbypenguin <Shabbypenguin@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 12:12:43 -0500
+Subject: [PATCH] interp: loud fallback by default, quiet via NTR_INTERP_QUIET
+
+---
+ runtime/src/runtime.cpp | 24 ++++++++++++++++--------
+ 1 file changed, 16 insertions(+), 8 deletions(-)
+
+diff --git a/runtime/src/runtime.cpp b/runtime/src/runtime.cpp
+index e73710d..6f12a29 100644
+--- a/runtime/src/runtime.cpp
++++ b/runtime/src/runtime.cpp
+@@ -416,10 +416,11 @@ RuntimeImpl::RuntimeImpl(std::vector<uint8_t> rom, const GameCode& code, Host& h
+     if (const char* path = std::getenv("NTR_INTERP_CENSUS"); path) {
+         if (!path[0]) fatal("NTR_INTERP_CENSUS is set but the output path is empty");
+         interp_census_path_ = path;
+-        interp_census_ = std::make_unique<InterpCensus>();
+-        nds->InterpreterCensus.ctx = interp_census_.get();
+-        nds->InterpreterCensus.execute = &interpreter_census_execute;
+     }
++    // Always installed so the exit summary can report ARM7 interpreted execution too.
++    interp_census_ = std::make_unique<InterpCensus>();
++    nds->InterpreterCensus.ctx = interp_census_.get();
++    nds->InterpreterCensus.execute = &interpreter_census_execute;
+     nds->ARM7.SWIHook = [](melonDS::ARM* arm, u32 num, void* ud) -> bool {
+         auto* n = static_cast<RecompNDS*>(ud);
+         if (static const bool trace = std::getenv("NTR_SWI7_LOG") != nullptr; trace)
+@@ -931,7 +932,7 @@ RuntimeImpl::RuntimeImpl(std::vector<uint8_t> rom, const GameCode& code, Host& h
+ }
+ 
+ RuntimeImpl::~RuntimeImpl() {
+-    if (interp_census_) {
++    if (interp_census_ && !interp_census_path_.empty()) {
+         std::ofstream out(interp_census_path_, std::ios::binary | std::ios::trunc);
+         if (!out) fatal("interpreter census: cannot open output sink");
+         std::string error;
+@@ -982,11 +983,17 @@ RuntimeImpl::~RuntimeImpl() {
+             std::fclose(f);
+         }
+     }
+-    if (!interp_stats_.empty()) {
++    const bool quiet = std::getenv("NTR_INTERP_QUIET") != nullptr;
++    const uint64_t arm7_calls = interp_census_ ? interp_census_->calls(BusCpu::Arm7) : 0;
++    const uint64_t arm7_instr = interp_census_ ? interp_census_->instructions(BusCpu::Arm7) : 0;
++    const uint64_t arm7_distinct = interp_census_ ? interp_census_->distinct(BusCpu::Arm7) : 0;
++    log("interpreter summary: ARM9 %zu distinct addresses, %llu calls, %llu instructions; "
++        "ARM7 %llu distinct, %llu calls, %llu instructions\n",
++        interp_stats_.size(), (unsigned long long)interp_calls_, (unsigned long long)interp_steps_,
++        (unsigned long long)arm7_distinct, (unsigned long long)arm7_calls, (unsigned long long)arm7_instr);
++    if (!quiet && !interp_stats_.empty()) {
+         std::vector<std::pair<u32, InterpStat>> v(interp_stats_.begin(), interp_stats_.end());
+         std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.second.steps > b.second.steps; });
+-        log("interpreter coverage: %zu entry points, %llu calls, %llu instructions\n", v.size(),
+-            (unsigned long long)interp_calls_, (unsigned long long)interp_steps_);
+         for (auto& [a, st] : v)
+             log("  %08x  %10llu calls  %12llu instructions\n", a, (unsigned long long)st.calls, (unsigned long long)st.steps);
+     }
+@@ -2088,7 +2095,8 @@ void RuntimeImpl::interpret(u32 target, u32 stop) {
+     stop &= ~1u;
+     interp_calls_++;
+     InterpStat& stat = interp_stats_[target];
+-    if (stat.calls++ == 0) log("interpreter: first entry at %08x (returns to %08x)\n", target, stop);
++    if (stat.calls++ == 0 && !std::getenv("NTR_INTERP_QUIET"))
++        log("interpreter fallback: ARM9 pc=0x%08x (no recompiled code at this address)\n", target);
+     const u64 steps_before = interp_steps_;
+     if (options.trace_calls) log("interpret %08x until %08x\n", target, stop);
+ 

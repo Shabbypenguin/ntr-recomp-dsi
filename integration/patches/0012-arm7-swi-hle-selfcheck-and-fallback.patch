@@ -1,0 +1,187 @@
+From 0f10ef6f4d19c9e7347614b0028b27ad97cebf28 Mon Sep 17 00:00:00 2001
+From: Shabbypenguin <Shabbypenguin@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 12:04:49 -0500
+Subject: [PATCH] runtime: self-verify ARM7 FreeBIOS SWI 0x0E/0x1C HLEs with
+ fallback
+
+---
+ runtime/src/runtime.cpp          | 122 +++++++++++++++++++++++++++++--
+ runtime/src/runtime_internal.hpp |   3 +
+ 2 files changed, 117 insertions(+), 8 deletions(-)
+
+diff --git a/runtime/src/runtime.cpp b/runtime/src/runtime.cpp
+index 3c471d8..d7e91a6 100644
+--- a/runtime/src/runtime.cpp
++++ b/runtime/src/runtime.cpp
+@@ -448,6 +448,8 @@ RuntimeImpl::RuntimeImpl(std::vector<uint8_t> rom, const GameCode& code, Host& h
+         nds->melonDS::NDS::SetupDirectBoot("game.nds");  // runs DSi::SetupDirectBoot() through the virtual
+         if (dsiware) setup_dsiware_boot(*nds, rom);
+     }
++    if (nds->ConsoleType == 1)
++        arm7_swi_hle_check_bios(nds->ARM7iBIOS.data(), nds->ARM7iBIOS.size());
+     // Optional LCD shadow comparator (NTR_LCD=shadow) or cycle-stamped timing ledger (NTR_LCD_LEDGER=<file>).
+     // Installed before Start() so frame 1's initial StartScanline(0) is captured. NTR_LCD=native is
+     // the default; melonds and shadow stay selectable.
+@@ -1132,18 +1134,121 @@ inline double prof_ms(std::chrono::steady_clock::time_point a, std::chrono::stea
+ }
+ }  // namespace
+ 
++namespace {
++// Standard CRC-16/Modbus 4-bit lookup table (poly 0xA001).
++constexpr u16 kCrc16ModbusTab[16] = {
++    0x0000, 0xCC01, 0xD801, 0x1400, 0xF001, 0x3C00, 0x2800, 0xE401,
++    0xA001, 0x6C00, 0x7800, 0xB401, 0x5000, 0x9C01, 0x8801, 0x4400
++};
++
++bool g_swi_0e_enabled = false;
++bool g_swi_1c_enabled = false;
++
++u32 rd_le32(const u8* b, size_t sz, size_t off) {
++    if (!b || off + 4 > sz) return 0u;
++    return u32(b[off]) | (u32(b[off + 1]) << 8) | (u32(b[off + 2]) << 16) | (u32(b[off + 3]) << 24);
++}
++u16 rd_le16(const u8* b, size_t sz, size_t off) {
++    if (!b || off + 2 > sz) return 0u;
++    return u16(b[off]) | u16(u16(b[off + 1]) << 8);
++}
++u32 arm_b_target(u32 addr, u32 insn) {
++    const int32_t simm = (int32_t(insn << 8)) >> 6;
++    return u32(int32_t(addr + 8u) + simm);
++}
++u32 arm_rot_imm(u32 insn) {
++    const u32 imm = insn & 0xFFu;
++    const u32 rot = ((insn >> 8) & 0xFu) * 2u;
++    return rot ? ((imm >> rot) | (imm << (32u - rot))) : imm;
++}
++}  // namespace
++
++void arm7_swi_hle_disable(u32 num, const char* reason) {
++    if (num == 0x0Eu && g_swi_0e_enabled) {
++        g_swi_0e_enabled = false;
++        log("ARM7 SWI HLE: DISABLING SWI 0x0E (falling back to interpreter): %s\n", reason);
++    } else if (num == 0x1Cu && g_swi_1c_enabled) {
++        g_swi_1c_enabled = false;
++        log("ARM7 SWI HLE: DISABLING SWI 0x1C (falling back to interpreter): %s\n", reason);
++    }
++}
++
++bool arm7_swi_hle_enabled(u32 num) {
++    if (num == 0x0Eu) return g_swi_0e_enabled;
++    if (num == 0x1Cu) return g_swi_1c_enabled;
++    return false;
++}
++
++void arm7_swi_hle_check_bios(const u8* bios, size_t size) {
++    g_swi_0e_enabled = false;
++    g_swi_1c_enabled = false;
++    if (!bios || size < 0x2030u) {
++        log("ARM7 SWI HLE: FreeBIOS image too small (%zu bytes); SWI 0x0E/0x1C HLE disabled, using interpreter\n", size);
++        return;
++    }
++    const u32 vec08 = rd_le32(bios, size, 0x0008u);
++    const bool disp_ok = ((vec08 & 0xFF000000u) == 0xEA000000u && arm_b_target(0x0008u, vec08) == 0x1080u) &&
++                         (rd_le32(bios, size, 0x1080u) == 0xE92D5010u) &&  // stmdb sp!, {r4, r12, lr}
++                         (rd_le32(bios, size, 0x1088u) == 0xE92D0010u) &&  // stmdb sp!, {r4} (spsr)
++                         (rd_le32(bios, size, 0x109Cu) == 0xE92D4000u) &&  // stmdb sp!, {lr}
++                         (rd_le32(bios, size, 0x1154u) == 0xE8BD4000u);    // ldmia sp!, {lr}
++    if (!disp_ok) {
++        log("ARM7 SWI HLE: FreeBIOS dispatcher signature mismatch (vec08=%08x); SWI 0x0E/0x1C HLE disabled, using interpreter\n", vec08);
++        return;
++    }
++
++    // Verify SWI 0x1C (GetVolumeTable): sub r1, pc, #imm -> 0x1D08; ldrb r0, [r1, r0]; b 0x1154
++    const u32 i2020 = rd_le32(bios, size, 0x2020u);
++    const u32 i2024 = rd_le32(bios, size, 0x2024u);
++    const u32 i2028 = rd_le32(bios, size, 0x2028u);
++    const bool swi1c_sub_ok = (i2020 & 0xFFFFF000u) == 0xE24F1000u && (0x2020u + 8u - arm_rot_imm(i2020)) == 0x1D08u;
++    const bool swi1c_ok = swi1c_sub_ok && (i2024 == 0xE7D10000u) &&
++                          ((i2028 & 0xFF000000u) == 0xEA000000u && arm_b_target(0x2028u, i2028) == 0x1154u) &&
++                          (0x1D08u + 0x100u <= size);
++    if (swi1c_ok) {
++        g_swi_1c_enabled = true;
++    } else {
++        log("ARM7 SWI HLE: FreeBIOS SWI 0x1C signature mismatch (2020=%08x 2024=%08x 2028=%08x); HLE disabled, using interpreter\n",
++            i2020, i2024, i2028);
++    }
++
++    // Verify SWI 0x0E (GetCRC16): CRC table at 0x1384, push {r5} at 0x13A4, beq 0x143C at 0x13BC, pop {r5} + b 0x1154
++    bool tab_ok = true;
++    for (size_t i = 0; i < 16; ++i) {
++        if (rd_le16(bios, size, 0x1384u + i * 2) != kCrc16ModbusTab[i]) {
++            tab_ok = false;
++            break;
++        }
++    }
++    const u32 i13a4 = rd_le32(bios, size, 0x13A4u);
++    const u32 i13bc = rd_le32(bios, size, 0x13BCu);
++    const u32 i143c = rd_le32(bios, size, 0x143Cu);
++    const u32 i1440 = rd_le32(bios, size, 0x1440u);
++    const u32 i1444 = rd_le32(bios, size, 0x1444u);
++    const u32 i1448 = rd_le32(bios, size, 0x1448u);
++    const bool swi0e_ok = tab_ok && (i13a4 == 0xE92D0020u) &&
++                          ((i13bc & 0xFF000000u) == 0x0A000000u && arm_b_target(0x13BCu, i13bc) == 0x143Cu) &&
++                          (i143c == 0xE8BD0020u) &&
++                          ((i1440 & 0xFF000000u) == 0xEA000000u && arm_b_target(0x1440u, i1440) == 0x1154u) &&
++                          (i1444 == 0xE3A00000u) &&
++                          ((i1448 & 0xFF000000u) == 0xEA000000u && arm_b_target(0x1448u, i1448) == 0x1154u);
++    if (swi0e_ok) {
++        g_swi_0e_enabled = true;
++    } else {
++        log("ARM7 SWI HLE: FreeBIOS SWI 0x0E signature mismatch (tab_ok=%d 13a4=%08x 13bc=%08x 143c=%08x 1440=%08x 1444=%08x 1448=%08x); HLE disabled, using interpreter\n",
++            int(tab_ok), i13a4, i13bc, i143c, i1440, i1444, i1448);
++    }
++}
++
+ // DSi BIOS calls melonDS's BIOS doesn't have (the crypto ones, SHA-1/RSA, and the sound pitch table), done here for
+ // the ARM7 whether it is interpreted (melonDS's SWI hook) or recompiled (Arm7Core::swi). False: not one of those.
+ bool arm7_hle_swi(RecompNDS& n, u32 num, u32 r[4]) {
+     if (num == 0x0E && n.ConsoleType == 1) {
++        if (!g_swi_0e_enabled) return false;
+         // FreeBIOS TWL ARM7 SWI 0x0E (GetCRC16) at 0x13a4..0x1448:
+         //   r0 = initial CRC (masked to 16 bits), r1 = src addr, r2 = byte count (halfwords = r2 >> 1).
+         //   Table at 0x1384 (16-entry CRC-16/Modbus, poly 0xA001, 4 bits at a time).
+         //   If halfwords == 0, returns r0 = 0 (matches FreeBIOS 0x13bc -> 0x1444).
+-        static constexpr u16 kCrcTab[16] = {
+-            0x0000, 0xCC01, 0xD801, 0x1400, 0xF001, 0x3C00, 0x2800, 0xE401,
+-            0xA001, 0x6C00, 0x7800, 0xB401, 0x5000, 0x9C01, 0x8801, 0x4400
+-        };
+         const u32 halfwords = r[2] >> 1;
+         if (halfwords == 0) {
+             r[0] = 0;
+@@ -1158,10 +1263,10 @@ bool arm7_hle_swi(RecompNDS& n, u32 num, u32 r[4]) {
+             const u32 hw = n.ARM7Read16(addr);
+             addr += 2;
+             last_hw = hw;
+-            crc = (crc >> 4) ^ kCrcTab[(crc & 0xFu) ^ (hw & 0xFu)];
+-            crc = (crc >> 4) ^ kCrcTab[(crc & 0xFu) ^ ((hw >> 4) & 0xFu)];
+-            crc = (crc >> 4) ^ kCrcTab[(crc & 0xFu) ^ ((hw >> 8) & 0xFu)];
+-            crc = (crc >> 4) ^ kCrcTab[(crc & 0xFu) ^ ((hw >> 12) & 0xFu)];
++            crc = (crc >> 4) ^ kCrc16ModbusTab[(crc & 0xFu) ^ (hw & 0xFu)];
++            crc = (crc >> 4) ^ kCrc16ModbusTab[(crc & 0xFu) ^ ((hw >> 4) & 0xFu)];
++            crc = (crc >> 4) ^ kCrc16ModbusTab[(crc & 0xFu) ^ ((hw >> 8) & 0xFu)];
++            crc = (crc >> 4) ^ kCrc16ModbusTab[(crc & 0xFu) ^ ((hw >> 12) & 0xFu)];
+         }
+         r[0] = crc & 0xFFFFu;
+         r[1] = addr;
+@@ -1171,6 +1276,7 @@ bool arm7_hle_swi(RecompNDS& n, u32 num, u32 r[4]) {
+     }
+     if (num == 0x1B) return dsi::pitch_table_arm7(r);
+     if (num == 0x1C && n.ConsoleType == 1) {
++        if (!g_swi_1c_enabled) return false;
+         // FreeBIOS TWL ARM7 SWI 0x1C (GetVolumeTable):
+         //   0x2020: sub  r1, pc, #0x320   ; r1 = 0x1D08
+         //   0x2024: ldrb r0, [r1, r0]     ; zero-extended lookup into FreeBIOS's table at 0x1D08
+diff --git a/runtime/src/runtime_internal.hpp b/runtime/src/runtime_internal.hpp
+index a01272a..62b6fa1 100644
+--- a/runtime/src/runtime_internal.hpp
++++ b/runtime/src/runtime_internal.hpp
+@@ -389,6 +389,9 @@ private:
+ };
+ 
+ namespace nitro { void run_frame_hook(NtrCpu* c); }
++void arm7_swi_hle_check_bios(const u8* bios, size_t size);
++bool arm7_swi_hle_enabled(u32 num);
++void arm7_swi_hle_disable(u32 num, const char* reason);
+ bool arm7_hle_swi(class RecompNDS& n, u32 num, u32 r[4]);  // (runtime.cpp)
+ inline GuestCore& core(NtrCpu* c) { return *static_cast<GuestCore*>(c->runtime); }
+ // The ARM9's runtime (only for the ARM9's NtrCpu; the ARM7's points to its Arm7Core).

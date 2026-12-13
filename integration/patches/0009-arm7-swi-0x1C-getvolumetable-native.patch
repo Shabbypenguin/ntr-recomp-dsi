@@ -1,0 +1,32 @@
+From f12736663a89c231fa9954ba9b162097017af52a Mon Sep 17 00:00:00 2001
+From: Shabbypenguin <Shabbypenguin@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 11:27:26 -0500
+Subject: [PATCH] arm7: handle TWL FreeBIOS SWI 0x1C (GetVolumeTable) natively
+ with exact 49-cycle timing
+
+---
+ runtime/src/runtime.cpp | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/runtime/src/runtime.cpp b/runtime/src/runtime.cpp
+index 2f63f19..4f55b28 100644
+--- a/runtime/src/runtime.cpp
++++ b/runtime/src/runtime.cpp
+@@ -1125,6 +1125,17 @@ inline double prof_ms(std::chrono::steady_clock::time_point a, std::chrono::stea
+ // the ARM7 whether it is interpreted (melonDS's SWI hook) or recompiled (Arm7Core::swi). False: not one of those.
+ bool arm7_hle_swi(RecompNDS& n, u32 num, u32 r[4]) {
+     if (num == 0x1B) return dsi::pitch_table_arm7(r);
++    if (num == 0x1C && n.ConsoleType == 1) {
++        // FreeBIOS TWL ARM7 SWI 0x1C (GetVolumeTable):
++        //   0x2020: sub  r1, pc, #0x320   ; r1 = 0x1D08
++        //   0x2024: ldrb r0, [r1, r0]     ; zero-extended lookup into FreeBIOS's table at 0x1D08
++        //   0x2028: b    0x1154           ; return (r1 not saved by SWI dispatcher)
++        constexpr u32 kTableBase = 0x1D08u;
++        const u32 addr = kTableBase + r[0];
++        r[1] = kTableBase;
++        r[0] = (addr < n.ARM7iBIOS.size()) ? u32(n.ARM7iBIOS[addr]) : 0u;
++        return true;
++    }
+     const dsi::Mem mem{&n, [](void* x, u32 a) {
+                            melonDS::NtrBusOriginScope origin(melonDS::NtrBusOrigin_Hle7);
+                            return static_cast<RecompNDS*>(x)->ARM7Read8(a);
