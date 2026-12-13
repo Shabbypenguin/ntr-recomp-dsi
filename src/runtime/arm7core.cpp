@@ -611,12 +611,21 @@ void Arm7Core::bios_swi(u32 number, u32 pc) {
         u32 r[4] = {cpu.r[0], cpu.r[1], cpu.r[2], cpu.r[3]};
         nds_.ARM7Timestamp = u64(cpu.cycles);
         if (arm7_hle_swi(nds_, number, r)) {
+            const u32 orig_len = cpu.r[2];
             for (int i = 0; i < 4; i++) cpu.r[i] = r[i];
             if (number == 0x1C && nds_.ConsoleType == 1) {
                 // FreeBIOS TWL ARM7 SWI 0x1C executes 22 instructions (49 ARM7 cycles);
                 // keep exact cycle accounting so sound-driver timing stays byte-identical.
                 cpu.cycles += 49;
                 if (cpu.cycles >= cpu.next_event) poll();
+            } else if (number == 0x0E && nds_.ConsoleType == 1) {
+                // FreeBIOS TWL ARM7 SWI 0x0E (GetCRC16): measured exact 2855 cycles for 56 halfwords
+                // (112 bytes) = 55 + 50 * halfwords. Exact for all observed calls.
+                const u32 halfwords = orig_len >> 1;
+                if (halfwords > 0) {
+                    cpu.cycles += int64_t(55u + 50u * halfwords);
+                    if (cpu.cycles >= cpu.next_event) poll();
+                }
             }
             return;
         }

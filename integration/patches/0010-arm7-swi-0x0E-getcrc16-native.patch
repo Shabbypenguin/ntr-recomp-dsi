@@ -1,0 +1,55 @@
+From 8a62b08a16472db57aab70db78fe93066d22af30 Mon Sep 17 00:00:00 2001
+From: Shabbypenguin <Shabbypenguin@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 11:34:49 -0500
+Subject: [PATCH] arm7: handle TWL FreeBIOS SWI 0x0E (GetCRC16) natively with
+ exact measured cycle cost
+
+---
+ runtime/src/runtime.cpp | 34 ++++++++++++++++++++++++++++++++++
+ 1 file changed, 34 insertions(+)
+
+diff --git a/runtime/src/runtime.cpp b/runtime/src/runtime.cpp
+index 203638a..58d3cbf 100644
+--- a/runtime/src/runtime.cpp
++++ b/runtime/src/runtime.cpp
+@@ -1117,6 +1117,40 @@ inline double prof_ms(std::chrono::steady_clock::time_point a, std::chrono::stea
+ // DSi BIOS calls melonDS's BIOS doesn't have (the crypto ones, SHA-1/RSA, and the sound pitch table), done here for
+ // the ARM7 whether it is interpreted (melonDS's SWI hook) or recompiled (Arm7Core::swi). False: not one of those.
+ bool arm7_hle_swi(RecompNDS& n, u32 num, u32 r[4]) {
++    if (num == 0x0E && n.ConsoleType == 1) {
++        // FreeBIOS TWL ARM7 SWI 0x0E (GetCRC16) at 0x13a4..0x1448:
++        //   r0 = initial CRC (masked to 16 bits), r1 = src addr, r2 = byte count (halfwords = r2 >> 1).
++        //   Table at 0x1384 (16-entry CRC-16/Modbus, poly 0xA001, 4 bits at a time).
++        //   If halfwords == 0, returns r0 = 0 (matches FreeBIOS 0x13bc -> 0x1444).
++        static constexpr u16 kCrcTab[16] = {
++            0x0000, 0xCC01, 0xD801, 0x1400, 0xF001, 0x3C00, 0x2800, 0xE401,
++            0xA001, 0x6C00, 0x7800, 0xB401, 0x5000, 0x9C01, 0x8801, 0x4400
++        };
++        const u32 halfwords = r[2] >> 1;
++        if (halfwords == 0) {
++            r[0] = 0;
++            r[2] = 0;
++            return true;
++        }
++        u32 crc = r[0] & 0xFFFFu;
++        u32 addr = r[1];
++        u32 last_hw = 0;
++        melonDS::NtrBusOriginScope origin(melonDS::NtrBusOrigin_Hle7);
++        for (u32 i = 0; i < halfwords; ++i) {
++            const u32 hw = n.ARM7Read16(addr);
++            addr += 2;
++            last_hw = hw;
++            crc = (crc >> 4) ^ kCrcTab[(crc & 0xFu) ^ (hw & 0xFu)];
++            crc = (crc >> 4) ^ kCrcTab[(crc & 0xFu) ^ ((hw >> 4) & 0xFu)];
++            crc = (crc >> 4) ^ kCrcTab[(crc & 0xFu) ^ ((hw >> 8) & 0xFu)];
++            crc = (crc >> 4) ^ kCrcTab[(crc & 0xFu) ^ ((hw >> 12) & 0xFu)];
++        }
++        r[0] = crc & 0xFFFFu;
++        r[1] = addr;
++        r[2] = 0;
++        r[3] = last_hw;
++        return true;
++    }
+     if (num == 0x1B) return dsi::pitch_table_arm7(r);
+     if (num == 0x1C && n.ConsoleType == 1) {
+         // FreeBIOS TWL ARM7 SWI 0x1C (GetVolumeTable):
