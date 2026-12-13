@@ -56,52 +56,36 @@ requires instrumentation in the generated/recompiled fast path.
 
 ## Results
 
-Measured on the 9,000-frame `warp2p-green.txt` route, using fresh copies of the
-same seed save and wireless slot 0. Two enabled runs emitted byte-identical
-summaries. ARM7 executed 9,414,597 interpreted instructions across 9,414,597
-Execute calls and 74 distinct entry PCs. The top 32 PCs account for 9,411,900
-instructions (99.9714%). ARM9 reported zero calls, instructions, and entry PCs.
-Both summaries have SHA-256
-`06415A6FB381F8C467BFF311463ADB4DDDC11AE2D57744132AB91BDB7DEC9C2F`.
+Code review found that the active ARM9 fallback in `RuntimeImpl::interpret()`
+did not select the tracked specialization. The earlier 9,000-frame report
+therefore understated coverage and is withdrawn; its ARM9 zero is not a valid
+measurement. The fallback now selects tracked execution only when the observer
+is enabled.
+
+A 300-frame smoke run after that correction produced:
 
 | CPU | Execute calls | Instructions | Distinct entry PCs | Top-32 instructions | Top-32 fraction |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| ARM9 | 0 | 0 | 0 | 0 | 0.000000 |
-| ARM7 | 9,414,597 | 9,414,597 | 74 | 9,411,900 | 0.999714 |
+| ARM9 | 209,456 | 209,456 | 15 | 209,456 | 1.000000 |
+| ARM7 | 3,855 | 3,855 | 71 | 3,536 | 0.917250 |
 
-| ARM7 entry PC(s) | Calls and instructions per PC |
-| --- | ---: |
-| `00000008` | 427,763 |
-| `00001080`–`000010A8`, step 4 | 427,763 |
-| `00001154`–`0000116C`, step 4 | 427,763 |
-| `00002020`, `00002024`, `00002028` | 427,761 |
-| `000013C0`–`000013E4`, step 4 | 112 |
+The full serial 9,000-frame reruns, timing measurement, and final unset-mode
+artifact comparison remain outstanding. Two early pre-run checks found two
+active `kq9e-headless` processes and correctly did not start. A later attempt
+started after a clear pre-run check, but two processes from the root checkout
+appeared during the run; it exited with code `-1` at frame 2,700 without
+writing a summary. That run is invalid and was not used. Do not treat the
+withdrawn totals or timings as final acceptance evidence.
 
-The first four rows are 22 hot PCs; the last row contains the remaining ten
-top-32 entries. The other 42 entry PCs together account for 2,697 instructions.
-No top-32 address has an exact name in `kq9e/config`; the report therefore
-retains raw addresses. This is a short set of hot PCs, not evidence for 22
-separate functions: Execute-entry PCs are not function boundaries, and the
-ARM7 fallback can enter interpreted continuations.
-
-The unset run took 87.245 s; enabled runs took 87.108 s and 87.389 s (mean
-87.248 s). The ~3 ms mean difference is below run-to-run timing noise. With
-the sink unset, scheduler ledger, state hashes, LCD ledger, WAV, and audio
-buffers were byte-identical to the pre-change census-branch baseline.
-
-| Artifact | SHA-256 |
-| --- | --- |
-| Scheduler ledger | `5ADA838189FD40E47CDB7844B0DB1F01901A8DD714D6BD5A8013D10451323A8C` |
-| State hashes | `CE08BDB4C4E8126C062CF57BCD76F5F6EA27DA22B92A8CA06BC1369F38D4F4C5` |
-| LCD ledger | `593BBB0E91D914138FD2EEFBB141326581213C8870E3B99047707A59771594BE` |
-| WAV | `C5CC416F9AFB41548A0AEBE7827BCADDD3D4DAF4A16728554B2FFE170F64E4D9` |
-| Audio buffers | `CA80934E89134249353D3D535F70415CE3609426D1682ACCCC8AFD4E3B20DAE0` |
+Execute-entry PCs are not function boundaries; the ARM7 fallback can enter
+interpreted continuations. Names should be attached only to exact entries in
+`kq9e/config`; otherwise retain raw addresses.
 
 The disabled specialization is compile-time untracked and has no per-
 instruction counter or branch. The observer is selected once per Execute call
 and is limited to Interpreter mode; JIT, debugger mode, and generated guest
 code are not instrumented.
 
-Verification: release CTest 10/10; ROM-free CTest 7/7; `python
-tools/check_no_game_data.py` clean (1,044 files). The melonDS patch guard
-reverse-checks against vendored baseline `48afbe4`.
+Verification after the ARM9 callsite correction: release CTest 10/10;
+ROM-free CTest 7/7; `python tools/check_no_game_data.py` clean (1,044 files).
+The melonDS patch guard reverse-checks against vendored baseline `48afbe4`.

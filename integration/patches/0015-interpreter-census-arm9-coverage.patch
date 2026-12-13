@@ -1,0 +1,25 @@
+From 8fee1af693a96898f01de9907e3d5237decd84a9 Mon Sep 17 00:00:00 2001
+From: Shabbypenguin <Shabbypenguin@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 05:23:11 -0500
+Subject: [PATCH] Fix interpreter census ARM9 coverage
+
+---
+ runtime/src/runtime.cpp | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/runtime/src/runtime.cpp b/runtime/src/runtime.cpp
+index 8429b4f..329c908 100644
+--- a/runtime/src/runtime.cpp
++++ b/runtime/src/runtime.cpp
+@@ -1643,7 +1643,10 @@ void RuntimeImpl::interpret(u32 target, u32 stop) {
+         }
+         const u64 saved_target = nds->ARM9Target;
+         nds->ARM9Target = nds->ARM9Timestamp + 1;
+-        arm.Execute<melonDS::CPUExecuteMode::Interpreter>();
++        if (nds->InterpreterCensus.ctx)
++            arm.Execute<melonDS::CPUExecuteMode::Interpreter, true>();
++        else
++            arm.Execute<melonDS::CPUExecuteMode::Interpreter>();
+         nds->ARM9Target = saved_target;
+         interp_steps_++;
+         if (arm.Halted) fatal("interpreted code halted the CPU at %08x", pc);

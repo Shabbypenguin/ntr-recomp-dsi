@@ -97,9 +97,15 @@ void test_top32_fraction_and_tie_order() {
 void test_sink_write_failure() {
     ntr::InterpCensus census;
     census.record_execute(ntr::BusCpu::Arm7, 0x02380000, 1);
+    std::ostringstream already_failed;
+    already_failed.setstate(std::ios::badbit);
+    std::string error;
+    CHECK(!census.write_summary(already_failed, error));
+    CHECK(error == "interpreter census output stream is not writable");
+
     FailingBuffer buffer;
     std::ostream out(&buffer);
-    std::string error;
+    error.clear();
     CHECK(!census.write_summary(out, error));
     CHECK(!error.empty());
 }
