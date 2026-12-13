@@ -1,8 +1,5 @@
 #include "aes_shadow.hpp"
 
-#include <cinttypes>
-#include <cstdio>
-
 #include "runtime_internal.hpp"
 #include "DSi_AES.h"
 
@@ -109,42 +106,51 @@ void AesShadow::op_done(uint32_t mode, uint32_t rem_blocks, uint32_t rem_extra) 
     const bool mismatch = (s_mode != mode) || (s_slot != op_key_slot_) || (s_in != melonds_in_bytes_) ||
                           (s_out != melonds_out_bytes_) || (s_hash != melonds_out_hash_) ||
                           (rem_blocks != 0) || (rem_extra != 0);
-    if (mismatch) {
-        ++mismatches_;
-        std::fprintf(stderr,
-                     "AES shadow MISMATCH frame=%" PRIu64 " op=%" PRIu64
-                     " mode=%u/%u slot=%u/%u in_bytes=%" PRIu64 "/%" PRIu64
-                     " out_bytes=%" PRIu64 "/%" PRIu64
-                     " shadow_hash=%016" PRIx64 " melonds_hash=%016" PRIx64 "\n",
-                     frame, idx, s_mode, mode, s_slot, op_key_slot_, s_in, melonds_in_bytes_,
-                     s_out, melonds_out_bytes_, s_hash, melonds_out_hash_);
-        fatal("AES shadow mismatch at frame %" PRIu64 " op %" PRIu64
-              " mode=%u/%u in=%" PRIu64 "/%" PRIu64 " out=%" PRIu64 "/%" PRIu64
-              " shadow_hash=%016" PRIx64 " melonds_hash=%016" PRIx64,
-              frame, idx, s_mode, mode, s_in, melonds_in_bytes_, s_out, melonds_out_bytes_,
-              s_hash, melonds_out_hash_);
-    }
-
     total_in_bytes_ += s_in;
     total_out_bytes_ += s_out;
+    if (mismatch) {
+        ++mismatches_;
+        if (!has_first_mismatch_) {
+            has_first_mismatch_ = true;
+            first_frame_ = frame;
+            first_op_index_ = idx;
+            first_shadow_mode_ = s_mode;
+            first_melonds_mode_ = mode;
+            first_shadow_slot_ = s_slot;
+            first_melonds_slot_ = op_key_slot_;
+            first_shadow_in_bytes_ = s_in;
+            first_melonds_in_bytes_ = melonds_in_bytes_;
+            first_shadow_out_bytes_ = s_out;
+            first_melonds_out_bytes_ = melonds_out_bytes_;
+            first_shadow_hash_ = s_hash;
+            first_melonds_hash_ = melonds_out_hash_;
+        }
+    }
 }
 
 int AesShadow::finish_compare() const {
     if (ops_compared_ == 0) {
-        std::fprintf(stderr, "AES shadow finish_compare: FAIL (zero comparisons)\n");
+        ntr::log("AES shadow finish_compare: FAIL (zero comparisons)\n");
         return 1;
     }
     if (mismatches_ != 0) {
-        std::fprintf(stderr,
-                     "AES shadow finish_compare: FAIL (mismatches=%" PRIu64 " ops=%" PRIu64 ")\n",
-                     mismatches_, ops_compared_);
+        ntr::log("AES shadow first mismatch: frame=%llu op=%llu mode=%u/%u slot=%u/%u "
+                 "in_bytes=%llu/%llu out_bytes=%llu/%llu shadow_hash=%016llx melonds_hash=%016llx\n",
+                 (unsigned long long)first_frame_, (unsigned long long)first_op_index_,
+                 first_shadow_mode_, first_melonds_mode_, first_shadow_slot_, first_melonds_slot_,
+                 (unsigned long long)first_shadow_in_bytes_, (unsigned long long)first_melonds_in_bytes_,
+                 (unsigned long long)first_shadow_out_bytes_, (unsigned long long)first_melonds_out_bytes_,
+                 (unsigned long long)first_shadow_hash_, (unsigned long long)first_melonds_hash_);
+        ntr::log("AES shadow finish_compare: FAIL (mismatches=%llu ops=%llu in_bytes=%llu out_bytes=%llu)\n",
+                 (unsigned long long)mismatches_, (unsigned long long)ops_compared_,
+                 (unsigned long long)total_in_bytes_, (unsigned long long)total_out_bytes_);
         return 1;
     }
-    std::fprintf(stderr,
-                 "AES shadow finish_compare: PASS: ops=%" PRIu64 " ctr_ops=%" PRIu64
-                 " ccm_skipped=%" PRIu64 " tail_ops=%" PRIu64
-                 " in_bytes=%" PRIu64 " out_bytes=%" PRIu64 " mismatches=0\n",
-                 ops_compared_, ctr_ops_, ccm_skipped_, tail_ops_, total_in_bytes_, total_out_bytes_);
+    ntr::log("AES shadow finish_compare: PASS: ops=%llu ctr_ops=%llu ccm_skipped=%llu tail_ops=%llu "
+             "in_bytes=%llu out_bytes=%llu mismatches=0\n",
+             (unsigned long long)ops_compared_, (unsigned long long)ctr_ops_,
+             (unsigned long long)ccm_skipped_, (unsigned long long)tail_ops_,
+             (unsigned long long)total_in_bytes_, (unsigned long long)total_out_bytes_);
     return 0;
 }
 

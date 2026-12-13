@@ -53,6 +53,19 @@ class AesShadow {
     uint64_t total_in_bytes_ = 0;
     uint64_t total_out_bytes_ = 0;
     uint64_t mismatches_ = 0;
+    bool has_first_mismatch_ = false;
+    uint64_t first_frame_ = 0;
+    uint64_t first_op_index_ = 0;
+    uint32_t first_shadow_mode_ = 0;
+    uint32_t first_melonds_mode_ = 0;
+    uint32_t first_shadow_slot_ = 0;
+    uint32_t first_melonds_slot_ = 0;
+    uint64_t first_shadow_in_bytes_ = 0;
+    uint64_t first_melonds_in_bytes_ = 0;
+    uint64_t first_shadow_out_bytes_ = 0;
+    uint64_t first_melonds_out_bytes_ = 0;
+    uint64_t first_shadow_hash_ = 0;
+    uint64_t first_melonds_hash_ = 0;
 };
 
 }  // namespace ntr
