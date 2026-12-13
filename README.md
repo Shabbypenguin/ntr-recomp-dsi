@@ -21,6 +21,10 @@ It was built for **Four Swords Recomp**, a PC port of *The Legend of Zelda: Four
 > play-tested by the project owner. Some projects do not accept AI-written code, so check a project's policy
 > before offering this code to it. melonDS, for example, does not accept AI contributions.
 
+**Starting another DS or DSi recomp?** Read `docs/RECOMP_FORKING.md` first. It is the guide the Four Swords
+work produced for other recomp authors: where the tree came from, how to recompile the ARM7 without losing sync,
+the compare-then-take-over method used for each piece of hardware, and the traps that sent the work the wrong way.
+
 ---
 
 ## Contents
@@ -55,6 +59,17 @@ It was built for **Four Swords Recomp**, a PC port of *The Legend of Zelda: Four
 - **Mod-safe ROM patching.** `rom_patch.cpp` replaces files inside the game's file system in memory and, for DSi
   ROMs, rebuilds the digest tables and header signature so the patched ROM still validates. The key for that is
   derived from the player's own ROM; none ships here.
+- **Native BIOS calls with exact timing.** Besides the DSi functions, the two FreeBIOS calls a game hammers on the
+  ARM7 (GetVolumeTable, GetCRC16) are done natively at FreeBIOS's exact cycle cost. They check the loaded BIOS at
+  startup and fall back to the interpreter if it isn't the one they were written for.
+- **A NitroSDK boot fix for the ARM9.** At startup the SDK copies short handshake stubs into ITCM, which the
+  autoloader later overwrites with different code at the same addresses. They are handled natively with
+  return-address guards, so they can't be mistaken for, or recompiled as, the final ITCM code. This applies to any
+  NitroSDK game, DS or DSi.
+- **Measuring tools.** `NTR_INTERP_CENSUS` counts interpreted instructions per entry point on both CPUs, and the
+  interpreter fallback is loud by default, so nothing falls back silently.
+- **A DSi AES model.** A native AES-CTR implementation of the DSi's crypto engine, checked against melonDS's
+  (243 operations, no mismatches).
 - **The ARM7 recompile** (below).
 
 ## No console dumps
@@ -82,7 +97,9 @@ ARM7i code:
   recompiled code for anything not yet covered.
 - **Seeds:** `tools/arm7_seeds.py` finds the ARM7 functions to recompile from the ROM.
 
-In Four Swords, every ARM7 function except two boot stubs runs as recompiled code. It was checked against melonDS's
+In Four Swords, over a 9,000-frame route, interpreted ARM7 instructions fell from 9,414,597 to 327: everything left
+is the power-on trampoline, with no game code and no BIOS calls. The big remainder had been FreeBIOS, not missing
+game functions, which is why the native BIOS calls above matter as much as the recompiler. It was checked against melonDS's
 interpreter for frames, audio, save state round trips, save/reload and 2-player online play with rollback, on Linux
 and Windows. `docs/ARM7.md` has the full plan and findings.
 
@@ -109,7 +126,9 @@ second DSi game using it would be the real test.
 | `src/runtime/vnand.*`, `third_party_aes/` | The virtual DSi NAND (with tiny-AES-c) |
 | `src/runtime/dsiware_boot.*` | DSiWare launch state after melonDS's direct boot |
 | `src/runtime/dsi_swi.*` | DSi BIOS functions FreeBIOS lacks (RSA, SHA-1, pitch table) |
-| `src/runtime/arm7core.*`, `arm7_state.hpp` | The recompiled ARM7's runtime |
+| `src/runtime/arm7core.*`, `arm7_state.hpp` | The recompiled ARM7's runtime, including the native BIOS calls and their self-check |
+| `src/runtime/interp_census.*` | The interpreter census (`NTR_INTERP_CENSUS`) |
+| `src/runtime/dsi_aes.*`, `aes_shadow.*` | The native DSi AES-CTR model and its comparator against melonDS |
 | `src/common/rom_patch.*`, `sha1.cpp` | File-system patching with DSi re-signing |
 | `host/common/`, `host/recompiler/`, `host/runtime/` | Upstream ntr-recomp files changed for DSi and the ARM7, with their full history |
 | `integration/patches/` | Changes to the host runtime, hooks and build, one patch per original commit |
@@ -119,13 +138,16 @@ second DSi game using it would be the real test.
 | `tools/dsd_prep.py`, `patches/dsd-twl.diff` | Research tooling: makes a DSi ROM readable by ds-decomp |
 | `patches/melonDS-dsi.diff` | Debug patch for melonDS used during bring-up |
 | `tests/` | AES and ROM layout tests |
+| `docs/RECOMP_FORKING.md` | The guide for starting another recomp from this work |
 | `docs/ARM7.md`, `docs/INTEGRATION.md` | The ARM7 recompile; how to wire all of this into a game |
+| `docs/ITCM_FALLBACK.md`, `docs/INTERP_ATTRIBUTION.md` | The ARM9 boot-stub finding; what the interpreter counters mean |
+| `docs/CART_BOOT.md`, `docs/STORAGE.md` | What DSiWare boot needs from the cart slot; measured SD/MMC, NAND and AES use |
 
-**Paths in the older docs.** `docs/ARM7.md` was written inside Four Swords Recomp:
+**Paths in the older docs.** The docs carried over from Four Swords Recomp (all of `docs/` except `INTEGRATION.md`) use its paths:
 
 | Path in the docs | Path here |
 |---|---|
-| `runtime/src/arm7core.cpp`, `vnand.cpp`, `dsi_swi.cpp`, `dsiware_boot.cpp` | `src/runtime/` |
+| `runtime/src/arm7core.cpp`, `vnand.cpp`, `dsi_swi.cpp`, `dsiware_boot.cpp`, `interp_census.cpp`, `dsi_aes.cpp` | `src/runtime/` |
 | `common/src/rom.cpp`, `recompiler/src/...`, `runtime/src/swi.cpp`, `melon_platform.cpp` | `host/...` (same path below `host/`) |
 | `kq9e/config/arm7.txt`, `hooks.txt`, `kq9e/kq9e_hooks.cpp` | `examples/kq9e/...` |
 | `kq9e/tools/arm7_seeds.py` | `tools/arm7_seeds.py` |
@@ -146,6 +168,9 @@ line naming the repository and commit it came from.
   with Antigravity had no commit history: Windows verification with the recompiled ARM7 on by default, and DSi
   re-signing for mods.
 - **2026-12-09 onwards (FSAE-Recomp, OpenCode agents).** For example `291e92e`, Four Swords in the known-ROM table.
+- **2026-12-13, a second import (`84ccf3a`).** Merges in the FSAE-Recomp work since the first import: the native
+  ARM7 BIOS calls and their self-check, the ARM9 boot-stub fix, the interpreter census, the DSi AES model and the
+  measurement docs. The merge keeps the first import's commits as they were.
 
 ## Using it in another game
 

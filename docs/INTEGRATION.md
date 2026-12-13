@@ -39,10 +39,28 @@ Follow `docs/ARM7.md`. In short:
    Four Swords' are in `examples/kq9e/hooks.txt` and `kq9e_arm7_irq_handler` in `examples/kq9e/kq9e_hooks.cpp`.
    Finding them by code pattern instead of by hand is open work.
 
+5. **BIOS calls:** with the game recompiled, check what is still interpreted with `NTR_INTERP_CENSUS=<file>`. In Four
+   Swords almost all of it was two FreeBIOS calls, now native at FreeBIOS's exact cycle cost (patches 0009, 0010)
+   with a startup check of the loaded BIOS and a fallback (0012). A wrong cycle count passes every result check
+   and then desyncs much later, so measure the cost against the BIOS you load.
+6. **ARM9 boot stubs:** if the census shows ARM9 code at `0x01FF8000` during boot, it is NitroSDK's temporary
+   ITCM handshake code, overwritten later by the real ITCM image. Handle it as patch 0011 does; never seed those
+   addresses from the final image. `docs/ITCM_FALLBACK.md` has the details.
+
 **Check it** the way Four Swords was checked: frame hashes and screenshots against `NTR_ARM7=interp`, an audio
 comparison, a savestate round trip (`NTR_STATE_TEST`), and a netplay session with rollback.
+
+Patches 0013-0015 add the census and make interpreter fallbacks loud by default (`NTR_INTERP_QUIET` silences
+them). `docs/RECOMP_FORKING.md` covers the whole approach in more depth.
 
 ## 4. Mods on DSi ROMs
 
 `src/common/rom_patch.cpp` (`patch_nitrofs`) replaces NitroFS files in an in-memory ROM and, for TWL ROMs,
 rebuilds the digest tables, header HMAC and CRC so the patched ROM still validates.
+
+## 5. DSi AES (optional)
+
+`src/runtime/dsi_aes.*` is a native AES-CTR model of the DSi crypto engine and `aes_shadow.*` compares it against
+melonDS while melonDS stays in charge (patch 0016). In Four Swords every operation was CTR on key slot 3, the
+console-unique eMMC key; `docs/STORAGE.md` has the measurements. Patch 0017 adds the virtual NAND's save image to
+rollback snapshots.
