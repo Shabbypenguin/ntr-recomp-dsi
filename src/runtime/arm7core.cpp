@@ -607,47 +607,197 @@ void Arm7Core::swi(u32 number, u32 pc) {
 // until it returns there.
 void Arm7Core::bios_swi(u32 number, u32 pc) {
     melonDS::ARMv4& a = nds_.ARM7;
-    {
+    if ((number == 0x0Eu || number == 0x1Cu) && nds_.ConsoleType == 1 && arm7_swi_hle_enabled(number)) {
+        static const bool swi_verify = [] {
+            const char* v = std::getenv("NTR_SWI_VERIFY");
+            return v && v[0] && std::string(v) != "0";
+        }();
+        static bool verified_0e = false;
+        static bool verified_1c = false;
+        bool& already_verified = (number == 0x0Eu) ? verified_0e : verified_1c;
+
+        // Decode Thumb vs ARM caller state once (shared by differential check and SWI 0x0E stack writes).
+        const u32 w = ntr_rd32(&cpu, pc & ~3u);
+        const bool arm = !(pc & 3) && (w & 0x0F000000u) == 0x0F000000u && ((w >> 16) & 0xFFu) == number;
+        const bool thumb = !arm;
+        const u32 old = (cpsr() & ~0x20u) | (thumb ? 0x20u : 0u);
+        const u32 ret = pc + (thumb ? 2 : 4);
+        const u32 mode = old & 0x1Fu;
+        const u32 sp_svc = (mode == 0x13u) ? cpu.r[13] : bank_svc_[0];
+        const u32 sp_sys = (mode == 0x1Fu || mode == 0x10u) ? cpu.r[13] : bank_svc_[0];
+        const u32 lr_sys = (mode == 0x1Fu || mode == 0x10u) ? cpu.r[14] : 0u;
+
+        // Optional one-shot differential verification against the real FreeBIOS interpreter.
+        if (swi_verify && !already_verified) {
+            already_verified = true;
+            const u32 saved_r[16] = {
+                cpu.r[0], cpu.r[1], cpu.r[2], cpu.r[3], cpu.r[4], cpu.r[5], cpu.r[6], cpu.r[7],
+                cpu.r[8], cpu.r[9], cpu.r[10], cpu.r[11], cpu.r[12], cpu.r[13], cpu.r[14], cpu.r[15]
+            };
+            const u32 saved_ctrl = cpu.cpsr_ctrl;
+            const u32 saved_n = cpu.n, saved_z = cpu.z, saved_c = cpu.c, saved_v = cpu.v;
+            const int64_t saved_cycles = cpu.cycles;
+            const u32 saved_bank_svc[3] = {bank_svc_[0], bank_svc_[1], bank_svc_[2]};
+            const u32 saved_bank_irq[3] = {bank_irq_[0], bank_irq_[1], bank_irq_[2]};
+            const u32 saved_bank_usr[2] = {bank_usr_[0], bank_usr_[1]};
+            const u32 saved_arm_cpsr = a.CPSR;
+            const int32_t saved_arm_cycles = a.Cycles;
+            const u8 saved_arm_irq = a.IRQ;
+            const u8 saved_arm_halted = a.Halted;
+            u32 saved_arm_r[16];
+            for (int i = 0; i < 16; ++i) saved_arm_r[i] = a.R[i];
+            const u64 saved_ts = nds_.ARM7Timestamp;
+            const u64 saved_target = nds_.ARM7Target;
+
+            u32 saved_svc_mem[16], saved_sys_mem[16];
+            for (u32 i = 0; i < 16; ++i) {
+                saved_svc_mem[i] = ntr_rd32(&cpu, sp_svc - (i + 1) * 4);
+                saved_sys_mem[i] = ntr_rd32(&cpu, sp_sys - (i + 1) * 4);
+            }
+
+            // 1. Run real FreeBIOS interpreter on a saved context.
+            set_cpsr((old & ~0xFFu) | 0x93, 0xFFu);
+            bank_svc_[2] = old;
+            cpu.r[14] = ret;
+            to_melon();
+            a.CPSR = (old & ~0xFFu) | 0x93;
+            nds_.ARM7Timestamp = u64(saved_cycles);
+            a.JumpTo(0x00000008);
+            auto pc_of = [&] { return a.R[15] - ((a.CPSR & 0x20) ? 2 : 4); };
+            u64 steps = 0;
+            while (!(pc_of() == ret && (a.CPSR & 0x1F) == mode)) {
+                const u64 st = nds_.ARM7Target;
+                nds_.ARM7Target = nds_.ARM7Timestamp + 1;
+                const u8 irq = a.IRQ;
+                a.IRQ = 0;
+                a.Execute<melonDS::CPUExecuteMode::Interpreter>();
+                a.IRQ = irq;
+                nds_.ARM7Target = st;
+                if (++steps > 50000000) die("SWI verify: BIOS call does not return", number, pc);
+                if (a.Halted) die("SWI verify: BIOS call halted the CPU", number, pc);
+            }
+            const u32 interp_r[4] = {a.R[0], a.R[1], a.R[2], a.R[3]};
+            const int64_t interp_cycles = int64_t(nds_.ARM7Timestamp) - saved_cycles;
+            u32 interp_svc_mem[16], interp_sys_mem[16];
+            for (u32 i = 0; i < 16; ++i) {
+                interp_svc_mem[i] = ntr_rd32(&cpu, sp_svc - (i + 1) * 4);
+                interp_sys_mem[i] = ntr_rd32(&cpu, sp_sys - (i + 1) * 4);
+            }
+
+            // 2. Restore original context + stack windows.
+            for (int i = 0; i < 16; ++i) cpu.r[i] = saved_r[i];
+            cpu.cpsr_ctrl = saved_ctrl;
+            cpu.n = saved_n; cpu.z = saved_z; cpu.c = saved_c; cpu.v = saved_v;
+            cpu.cycles = saved_cycles;
+            for (int i = 0; i < 3; ++i) { bank_svc_[i] = saved_bank_svc[i]; bank_irq_[i] = saved_bank_irq[i]; }
+            for (int i = 0; i < 2; ++i) bank_usr_[i] = saved_bank_usr[i];
+            for (int i = 0; i < 16; ++i) a.R[i] = saved_arm_r[i];
+            a.CPSR = saved_arm_cpsr;
+            a.Cycles = saved_arm_cycles;
+            a.IRQ = saved_arm_irq;
+            a.Halted = saved_arm_halted;
+            nds_.ARM7Timestamp = saved_ts;
+            nds_.ARM7Target = saved_target;
+            for (u32 i = 0; i < 16; ++i) {
+                ntr_wr32(&cpu, sp_svc - (i + 1) * 4, saved_svc_mem[i]);
+                ntr_wr32(&cpu, sp_sys - (i + 1) * 4, saved_sys_mem[i]);
+            }
+
+            // 3. Compute HLE result on the restored context.
+            u32 hle_r[4] = {saved_r[0], saved_r[1], saved_r[2], saved_r[3]};
+            nds_.ARM7Timestamp = u64(saved_cycles);
+            const bool ok = arm7_hle_swi(nds_, number, hle_r);
+            int64_t hle_cycles = 0;
+            bool match = ok;
+            char reason[256] = {};
+            if (number == 0x1Cu) {
+                hle_cycles = 49;
+            } else {
+                const u32 halfwords = saved_r[2] >> 1;
+                hle_cycles = (halfwords > 0) ? int64_t(55u + 50u * halfwords) : 0;
+            }
+            if (!ok) {
+                std::snprintf(reason, sizeof(reason), "HLE declined SWI");
+            } else {
+                for (int i = 0; i < 4; ++i) {
+                    if (hle_r[i] != interp_r[i]) {
+                        match = false;
+                        std::snprintf(reason, sizeof(reason), "r%d hle=%08x interp=%08x", i, hle_r[i], interp_r[i]);
+                        break;
+                    }
+                }
+                if (match && hle_cycles != interp_cycles) {
+                    match = false;
+                    std::snprintf(reason, sizeof(reason), "cycles hle=%lld interp=%lld",
+                                  (long long)hle_cycles, (long long)interp_cycles);
+                }
+                if (match && number == 0x0Eu) {
+                    // Verify the 6 dead stack words reproduced for SWI 0x0E.
+                    const u32 exp_svc[4] = {ret, saved_r[12], saved_r[4], old};
+                    for (int i = 0; i < 4; ++i) {
+                        if (exp_svc[i] != interp_svc_mem[i]) {
+                            match = false;
+                            std::snprintf(reason, sizeof(reason), "stack_svc[-%d] hle=%08x interp=%08x",
+                                          (i + 1) * 4, exp_svc[i], interp_svc_mem[i]);
+                            break;
+                        }
+                    }
+                    if (match && (mode == 0x1Fu || mode == 0x10u)) {
+                        if (lr_sys != interp_sys_mem[0] || saved_r[5] != interp_sys_mem[1]) {
+                            match = false;
+                            std::snprintf(reason, sizeof(reason), "stack_sys hle=(%08x,%08x) interp=(%08x,%08x)",
+                                          lr_sys, saved_r[5], interp_sys_mem[0], interp_sys_mem[1]);
+                        }
+                    }
+                }
+            }
+            if (!match) {
+                arm7_swi_hle_disable(number, reason);
+            } else {
+                log("SWI verify: SWI 0x%02X PASS (r0..r3 match, cycles=%lld, %s)\n",
+                    number, (long long)interp_cycles,
+                    (number == 0x0Eu) ? "6 stack words match" : "table lookup");
+            }
+        }
+
+        if (arm7_swi_hle_enabled(number)) {
+            u32 r[4] = {cpu.r[0], cpu.r[1], cpu.r[2], cpu.r[3]};
+            nds_.ARM7Timestamp = u64(cpu.cycles);
+            if (arm7_hle_swi(nds_, number, r)) {
+                const u32 orig_len = cpu.r[2];
+                for (int i = 0; i < 4; i++) cpu.r[i] = r[i];
+                if (number == 0x1Cu) {
+                    // FreeBIOS TWL ARM7 SWI 0x1C executes 22 instructions (49 ARM7 cycles);
+                    // keep exact cycle accounting so sound-driver timing stays byte-identical.
+                    cpu.cycles += 49;
+                    if (cpu.cycles >= cpu.next_event) poll();
+                } else {
+                    // Reproduce FreeBIOS TWL ARM7 SWI dispatcher (0x1080..0x109c) and SWI 0x0E (0x13a4)
+                    // dead stack writes so ARM7WRAM below SP stays byte-identical to melonDS.
+                    ntr_wr32(&cpu, sp_svc - 4, ret);
+                    ntr_wr32(&cpu, sp_svc - 8, cpu.r[12]);
+                    ntr_wr32(&cpu, sp_svc - 12, cpu.r[4]);
+                    ntr_wr32(&cpu, sp_svc - 16, old);
+                    if (mode == 0x1Fu || mode == 0x10u) {
+                        ntr_wr32(&cpu, sp_sys - 4, lr_sys);
+                        ntr_wr32(&cpu, sp_sys - 8, cpu.r[5]);
+                    }
+                    // FreeBIOS TWL ARM7 SWI 0x0E (GetCRC16): measured exact 2855 cycles for 56 halfwords
+                    // (112 bytes) = 55 + 50 * halfwords. Exact for all observed calls.
+                    const u32 halfwords = orig_len >> 1;
+                    if (halfwords > 0) {
+                        cpu.cycles += int64_t(55u + 50u * halfwords);
+                        if (cpu.cycles >= cpu.next_event) poll();
+                    }
+                }
+                return;
+            }
+        }
+    } else {
         u32 r[4] = {cpu.r[0], cpu.r[1], cpu.r[2], cpu.r[3]};
         nds_.ARM7Timestamp = u64(cpu.cycles);
         if (arm7_hle_swi(nds_, number, r)) {
-            const u32 orig_len = cpu.r[2];
             for (int i = 0; i < 4; i++) cpu.r[i] = r[i];
-            if (number == 0x1C && nds_.ConsoleType == 1) {
-                // FreeBIOS TWL ARM7 SWI 0x1C executes 22 instructions (49 ARM7 cycles);
-                // keep exact cycle accounting so sound-driver timing stays byte-identical.
-                cpu.cycles += 49;
-                if (cpu.cycles >= cpu.next_event) poll();
-            } else if (number == 0x0E && nds_.ConsoleType == 1) {
-                // Reproduce FreeBIOS TWL ARM7 SWI dispatcher (0x1080..0x109c) and SWI 0x0E (0x13a4)
-                // dead stack writes so ARM7WRAM below SP stays byte-identical to melonDS.
-                const u32 w = ntr_rd32(&cpu, pc & ~3u);
-                const bool arm = !(pc & 3) && (w & 0x0F000000u) == 0x0F000000u && ((w >> 16) & 0xFFu) == number;
-                const bool thumb = !arm;
-                const u32 old = (cpsr() & ~0x20u) | (thumb ? 0x20u : 0u);
-                const u32 ret = pc + (thumb ? 2 : 4);
-                const u32 mode = old & 0x1Fu;
-                const u32 sp_svc = (mode == 0x13u) ? cpu.r[13] : bank_svc_[0];
-                const u32 sp_sys = (mode == 0x1Fu || mode == 0x10u) ? cpu.r[13] : bank_svc_[0];
-                const u32 lr_sys = (mode == 0x1Fu || mode == 0x10u) ? cpu.r[14] : 0u;
-                // SVC stack: stmdb sp_svc!, {r4, r12, lr_svc}; stmdb sp_svc!, {spsr}
-                ntr_wr32(&cpu, sp_svc - 4, ret);
-                ntr_wr32(&cpu, sp_svc - 8, cpu.r[12]);
-                ntr_wr32(&cpu, sp_svc - 12, cpu.r[4]);
-                ntr_wr32(&cpu, sp_svc - 16, old);
-                // SYS stack: stmdb sp_sys!, {lr_sys}; stmdb sp_sys!, {r5}
-                if (mode == 0x1Fu || mode == 0x10u) {
-                    ntr_wr32(&cpu, sp_sys - 4, lr_sys);
-                    ntr_wr32(&cpu, sp_sys - 8, cpu.r[5]);
-                }
-                // FreeBIOS TWL ARM7 SWI 0x0E (GetCRC16): measured exact 2855 cycles for 56 halfwords
-                // (112 bytes) = 55 + 50 * halfwords. Exact for all observed calls.
-                const u32 halfwords = orig_len >> 1;
-                if (halfwords > 0) {
-                    cpu.cycles += int64_t(55u + 50u * halfwords);
-                    if (cpu.cycles >= cpu.next_event) poll();
-                }
-            }
             return;
         }
     }
