@@ -619,6 +619,27 @@ void Arm7Core::bios_swi(u32 number, u32 pc) {
                 cpu.cycles += 49;
                 if (cpu.cycles >= cpu.next_event) poll();
             } else if (number == 0x0E && nds_.ConsoleType == 1) {
+                // Reproduce FreeBIOS TWL ARM7 SWI dispatcher (0x1080..0x109c) and SWI 0x0E (0x13a4)
+                // dead stack writes so ARM7WRAM below SP stays byte-identical to melonDS.
+                const u32 w = ntr_rd32(&cpu, pc & ~3u);
+                const bool arm = !(pc & 3) && (w & 0x0F000000u) == 0x0F000000u && ((w >> 16) & 0xFFu) == number;
+                const bool thumb = !arm;
+                const u32 old = (cpsr() & ~0x20u) | (thumb ? 0x20u : 0u);
+                const u32 ret = pc + (thumb ? 2 : 4);
+                const u32 mode = old & 0x1Fu;
+                const u32 sp_svc = (mode == 0x13u) ? cpu.r[13] : bank_svc_[0];
+                const u32 sp_sys = (mode == 0x1Fu || mode == 0x10u) ? cpu.r[13] : bank_svc_[0];
+                const u32 lr_sys = (mode == 0x1Fu || mode == 0x10u) ? cpu.r[14] : 0u;
+                // SVC stack: stmdb sp_svc!, {r4, r12, lr_svc}; stmdb sp_svc!, {spsr}
+                ntr_wr32(&cpu, sp_svc - 4, ret);
+                ntr_wr32(&cpu, sp_svc - 8, cpu.r[12]);
+                ntr_wr32(&cpu, sp_svc - 12, cpu.r[4]);
+                ntr_wr32(&cpu, sp_svc - 16, old);
+                // SYS stack: stmdb sp_sys!, {lr_sys}; stmdb sp_sys!, {r5}
+                if (mode == 0x1Fu || mode == 0x10u) {
+                    ntr_wr32(&cpu, sp_sys - 4, lr_sys);
+                    ntr_wr32(&cpu, sp_sys - 8, cpu.r[5]);
+                }
                 // FreeBIOS TWL ARM7 SWI 0x0E (GetCRC16): measured exact 2855 cycles for 56 halfwords
                 // (112 bytes) = 55 + 50 * halfwords. Exact for all observed calls.
                 const u32 halfwords = orig_len >> 1;
