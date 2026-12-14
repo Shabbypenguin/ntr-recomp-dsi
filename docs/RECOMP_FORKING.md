@@ -66,7 +66,7 @@ adapt `tools/check_no_game_data.py` to recognize your own artifacts.
    legacy mode still on. Fix the first divergence, prove the comparator
    catches a fault, then try `'native'` on the same inputs. Remove that
    override before testing another device in isolation. Check each mode's
-   actual spelling and replay restrictions in [TESTING](TESTING.md).
+   actual spelling and replay restrictions in [TESTING](testing/README.md).
 
 ## Recompile the ARM7 without losing synchronization
 
