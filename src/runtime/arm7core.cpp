@@ -106,6 +106,30 @@ void Arm7Core::map_pages() {
     }
 }
 
+void Arm7Core::mainram_mark_dirty(u32 addr) {
+    u32 off = addr;
+    if (addr >= 0x02000000u && addr < 0x03000000u) off = addr - 0x02000000u;
+    if (off >= 0x01000000u) return;
+    const u32 page = off >> 12;
+    if (page >= 4096) return;
+    mainram_dirty[page >> 3] |= (uint8_t)(1u << (page & 7));
+}
+bool Arm7Core::mainram_page_dirty(u32 page) const {
+    if (page >= 4096) return false;
+    return (mainram_dirty[page >> 3] >> (page & 7)) & 1u;
+}
+void Arm7Core::mainram_restore_fast_path(u32 addr) {
+    u32 off = addr;
+    if (addr >= 0x02000000u && addr < 0x03000000u) off = addr - 0x02000000u;
+    if (off >= 0x01000000u) return;
+    const u32 vpage = 0x2000u + (off >> 12);
+    if (vpage >= write_pages_.size()) return;
+    if (write_pages_[vpage] == nullptr) write_pages_[vpage] = nds_.MainRAM + (off & nds_.MainRAMMask);
+}
+void Arm7Core::mainram_invalidate_fast_path() {
+    for (u32 a = 0x02000000u; a < 0x03000000u; a += 0x1000u) write_pages_[a >> 12] = nullptr;
+}
+
 u32 Arm7Core::bus_read32(u32 a) {
     melonDS::NtrBusOriginScope origin(melonDS::NtrBusOrigin_CpuSlow);
     if (rt_.bus_census_) rt_.bus_census_->record_slow_path(BusCpu::Arm7, 4, BusDirection::Read, a);
