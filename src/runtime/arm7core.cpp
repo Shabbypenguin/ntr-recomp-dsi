@@ -984,7 +984,8 @@ void Arm7Core::load(const Saved& s) {
     for (GuestFiber& f : keep) f.fiber = nullptr;  // (not destroyed, see above)
     current_fiber_ = s.current_fiber;
     cpu.lr_ring = fibers_[current_fiber_].lr_ring ? fibers_[current_fiber_].lr_ring.get() : cpu.lr_ring;
-    pages_key_valid_ = false;
+    // map_pages() compares what it depends on and returns early when nothing moved; most loads
+    // restore the same mapping, and a forced rebuild here cost ~0.9 ms per load.
     map_pages();
 }
 
