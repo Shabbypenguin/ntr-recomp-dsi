@@ -19,6 +19,7 @@ Arm7Core::Arm7Core(RuntimeImpl& rt, RecompNDS& nds, const FunctionIndex& functio
     write_pages_.assign(1u << 20, nullptr);
     cpu.read_pages = read_pages_.data();
     cpu.write_pages = write_pages_.data();
+    cpu.mainram_dirty = mainram_dirty.data();
 }
 
 Arm7Core::~Arm7Core() {

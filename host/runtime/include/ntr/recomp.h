@@ -36,6 +36,7 @@ struct NtrCpu {
     int64_t next_event;     /* the runtime is polled once cycles reach this */
     uint8_t* const* read_pages;  /* host pointer per 4 KiB guest page, NULL = slow path */
     uint8_t* const* write_pages;
+    uint8_t* mainram_dirty;  // 512-byte bitmap, one bit per 4 KiB page of main RAM; null = not tracking
     void* runtime;
     /* Set by the runtime for a function entered through an indirect tail jump: the return address the jumping
      * function was entered with (its own return is what the target performs). 0 = use LR. */
@@ -80,7 +81,7 @@ typedef struct NtrOverlayInfo {
  * links against nothing. Its one exported function, ntr_game_load, is given the runtime's services and the game's
  * hooks by the host, and returns the tables of recompiled functions. Bump NTR_ABI_VERSION whenever this interface or
  * the generated code's meaning changes: a module built for another version is refused (and rebuilt by setup). */
-#define NTR_ABI_VERSION 1u
+#define NTR_ABI_VERSION 2u
 
 #define NTR_RUNTIME_SERVICES(X) \
     X(uint32_t, read32_slow, (NtrCpu* c, uint32_t addr)) \
@@ -326,18 +327,39 @@ static inline uint32_t ntr_rd8(NtrCpu* c, uint32_t a) {
 }
 static inline void ntr_wr32(NtrCpu* c, uint32_t a, uint32_t v) {
     uint8_t* p = c->write_pages[a >> NTR_PAGE_SHIFT];
-    if (p) { NTR_MEMCPY(p + (a & (NTR_PAGE_MASK & ~3u)), &v, 4); return; }
+    if (p) {
+        if (c->mainram_dirty && (a >> 24) == 0x02) {
+            uint32_t _pg = (a - 0x02000000u) >> 12;
+            c->mainram_dirty[_pg >> 3] |= (uint8_t)(1u << (_pg & 7));
+        }
+        NTR_MEMCPY(p + (a & (NTR_PAGE_MASK & ~3u)), &v, 4);
+        return;
+    }
     ntr_write32_slow(c, a & ~3u, v);
 }
 static inline void ntr_wr16(NtrCpu* c, uint32_t a, uint32_t v) {
     uint8_t* p = c->write_pages[a >> NTR_PAGE_SHIFT];
     uint16_t h = (uint16_t)v;
-    if (p) { NTR_MEMCPY(p + (a & (NTR_PAGE_MASK & ~1u)), &h, 2); return; }
+    if (p) {
+        if (c->mainram_dirty && (a >> 24) == 0x02) {
+            uint32_t _pg = (a - 0x02000000u) >> 12;
+            c->mainram_dirty[_pg >> 3] |= (uint8_t)(1u << (_pg & 7));
+        }
+        NTR_MEMCPY(p + (a & (NTR_PAGE_MASK & ~1u)), &h, 2);
+        return;
+    }
     ntr_write16_slow(c, a & ~1u, v & 0xFFFF);
 }
 static inline void ntr_wr8(NtrCpu* c, uint32_t a, uint32_t v) {
     uint8_t* p = c->write_pages[a >> NTR_PAGE_SHIFT];
-    if (p) { p[a & NTR_PAGE_MASK] = (uint8_t)v; return; }
+    if (p) {
+        if (c->mainram_dirty && (a >> 24) == 0x02) {
+            uint32_t _pg = (a - 0x02000000u) >> 12;
+            c->mainram_dirty[_pg >> 3] |= (uint8_t)(1u << (_pg & 7));
+        }
+        p[a & NTR_PAGE_MASK] = (uint8_t)v;
+        return;
+    }
     ntr_write8_slow(c, a, v & 0xFF);
 }
 
