@@ -77,7 +77,7 @@ second implementation you already have in the player's image.
 
 ### Find code where it runs, not just where it is stored
 
-Read [ARM7](ARM7.md), `recompiler/src/program.cpp` and
+Read [ARM7](research/ARM7.md), `recompiler/src/program.cpp` and
 `kq9e/tools/arm7_seeds.py` together. KQ9E has startup code at `0x02380000`,
 an autoload at `0x037C0000`, and two ARM7i blocks at `0x03040000` and
 `0x02F88000`. Recover your own load and run addresses. A DS cartridge need
@@ -179,7 +179,7 @@ machine. Keep game addresses and title-specific policy out of the model.
 
 These are measurements or title-specific design choices, **not a deletion
 list for a fork**. Start a new census on your own routes. The historical
-[bus census](BUS_CENSUS.md) counted 119,089,475 events over 9,000 frames;
+[bus census](research/BUS_CENSUS.md) counted 119,089,475 events over 9,000 frames;
 DMA, interpreter and audio fetches bypassed a CPU-only view. Its counts
 predate subsequent BIOS replacements.
 
@@ -190,8 +190,8 @@ predate subsequent BIOS replacements.
 | Graphics | Four Swords uses the 2D path, not a 3D scene renderer. | Use the reference renderer first. Test GX, 3D composition, capture, FIFO and mid-scanline writes where your game uses them. |
 | DMA and timers | Ordinary DMA used immediate copies; ARM9 DMA3 accounted for 40,513 of 40,517 starts. No observed repeat, timed starts or DMA IRQs. Only ARM7 TM0/TM1 were enabled. | Exercise display, sound, cart, repeat, cascade and IRQ paths. DSi NDMA is separate. |
 | SPI | 890 firmware and 46 touch transfers, no PowerMan or SPI IRQ. Busy was polled 30,145 times. | Device selection, completion time, transfer width and interrupts may all matter. |
-| Wireless | 19 synchronous `FireTX` calls and 18 power transitions, no observed radio reply. Our multiplayer replaces WM above the radio with a relay. | [Wi-Fi](WIFI.md) explains why the radio was not load-bearing **here**. A title using the real radio protocol cannot inherit that conclusion. |
-| Boot and storage | DSiWare reads the title and `public.sav` on virtual NAND. Zero cart transfers did not eliminate direct cart reads, secure-area handling, slot state or savestate identity. | Read [CART_BOOT](CART_BOOT.md) and [STORAGE](STORAGE.md). A retail DS cartridge may depend on the very transfers and backup chip this title bypasses. |
+| Wireless | 19 synchronous `FireTX` calls and 18 power transitions, no observed radio reply. Our multiplayer replaces WM above the radio with a relay. | [Wi-Fi](research/WIFI.md) explains why the radio was not load-bearing **here**. A title using the real radio protocol cannot inherit that conclusion. |
+| Boot and storage | DSiWare reads the title and `public.sav` on virtual NAND. Zero cart transfers did not eliminate direct cart reads, secure-area handling, slot state or savestate identity. | Read [CART_BOOT](research/CART_BOOT.md) and [STORAGE](research/STORAGE.md). A retail DS cartridge may depend on the very transfers and backup chip this title bypasses. |
 
 Also replace `kq9e/config/`, title-specific startup and IRQ hooks, WM
 addresses, desync masks, input scripts, mod archive formats and save layout.
@@ -202,11 +202,11 @@ per-console presentation and which change the simulation.
 
 | Symptom | Check before changing the emulator |
 |---|---|
-| Both peers become parents, link frame stays at zero, joiner never scans. | An advanced save shifted the scripted menu presses. Copy the pristine seed for **each** run and log its hash. A scan retry cannot fix a scan that never started. See [NETPLAY_TESTING](NETPLAY_TESTING.md). |
+| Both peers become parents, link frame stays at zero, joiner never scans. | An advanced save shifted the scripted menu presses. Copy the pristine seed for **each** run and log its hash. A scan retry cannot fix a scan that never started. See [NETPLAY_TESTING](testing/netplay.md). |
 | State hashes, scheduler ledger and WAV differ but the LCD ledger agrees. | The wireless instance slot affects the MAC. Compare serially on the same slot with other instances closed. Don't kill another worktree's test by process name. |
 | Tests pass immediately after a linker `permission denied`. | The executable was locked and the tests ran yesterday's binary. Require a successful build before testing, check the executable and generated module paths, and use an isolated build directory. |
 | A clean Git merge leaves the vendor patch guard failing. | Two branches regenerated `third_party/melonds-local.patch`. Merge the vendor source, regenerate the patch from the pinned clean baseline, then run `melonds_patch`. Text-merging a generated diff can silently corrupt its hunks. |
-| An ARM9 PC inside a known function executes different code at startup. | Temporary CRT0 code at `0x01FF8000` and `0x01FF801C` overlaps later ITCM code at `0x01FF8020`. Never seed these from the final image. [ITCM_FALLBACK](ITCM_FALLBACK.md) records 209,456 interpreted instructions before native handling. Current `RuntimeImpl::call` distinguishes three calls by target **and return address**. Remove or gate those KQ9E cases in a fork. |
+| An ARM9 PC inside a known function executes different code at startup. | Temporary CRT0 code at `0x01FF8000` and `0x01FF801C` overlaps later ITCM code at `0x01FF8020`. Never seed these from the final image. [ITCM_FALLBACK](research/ITCM_FALLBACK.md) records 209,456 interpreted instructions before native handling. Current `RuntimeImpl::call` distinguishes three calls by target **and return address**. Remove or gate those KQ9E cases in a fork. |
 | A BIOS update brings back interpreter traffic, or a correct SWI result still desyncs. | Check the fallback log, BIOS signatures, timing and stack effects. `NTR_INTERP_CENSUS` once reported a false ARM9 zero because a call site bypassed the observer. Check coverage before celebrating a zero. |
 | Forward hashes agree but many frames differ after loading state. | Timers produced 98/119 differing frames in replay testing before write-through and load-time resynchronization. Inspect which copy the serializer reads, not just the live device. |
 
@@ -220,8 +220,8 @@ mistake. Use independent hardware vectors where available. Neither a
 successful four-player join nor a run with zero rollbacks proves that the
 warp route or correction path works.
 
-Use [STATUS](../STATUS.md) for the dated record, [ARM7](ARM7.md) for the
-original handover and [INTERP_ATTRIBUTION](INTERP_ATTRIBUTION.md) for what
+Use [STATUS](../STATUS.md) for the dated record, [ARM7](research/ARM7.md) for the
+original handover and [INTERP_ATTRIBUTION](research/INTERP_ATTRIBUTION.md) for what
 the counters mean. For each finding you carry into a fork, record the
 revision, route, reference, nonzero coverage and first failure under fault
 injection. If you don't have those for your title, mark it unverified.
