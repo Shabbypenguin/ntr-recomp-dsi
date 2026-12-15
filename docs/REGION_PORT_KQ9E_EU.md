@@ -124,8 +124,8 @@ Both builds call `0x020198D4` (`OS_GetOwnerInfo`) into `sp` and inspect `ownerIn
 
 ```powershell
 python -I tools/make_eu_config.py `
-  --usa-rom "G:\OpenCode\Assets\FSAE\rom.nds" `
-  --eu-rom "G:\OpenCode\Assets\Zelda Four Swords - Anniversary Edition(En,Fr,De,Es,It).nds" `
+  --usa-rom "<usa-rom.nds>" `
+  --eu-rom "<eu-rom.nds>" `
   --usa-config kq9e/config `
   --out kq9e/config/eu
 ```

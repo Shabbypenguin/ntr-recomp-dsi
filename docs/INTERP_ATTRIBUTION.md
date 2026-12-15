@@ -49,7 +49,7 @@ hidden in an aggregate.
 - With the sink unset, compare scheduler ledger, state hashes, LCD ledger, WAV,
   and audio buffers byte-for-byte against the census branch on the same route
   and wireless slot.
-- Require release CTest 10/10, ROM-free CTest 7/7, and a clean game-data guard.
+- Require release CTest 12/12, ROM-free CTest 9/9, and a clean game-data guard.
 
 The diagnostic must stop rather than ship if it perturbs guest behavior or
 requires instrumentation in the generated/recompiled fast path.
