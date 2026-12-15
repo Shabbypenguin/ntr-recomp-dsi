@@ -1,5 +1,6 @@
 // On-disk layout derived from a base directory (no game data, no ROM).
 #include "paths.hpp"
+#include "kq9e_hooks.hpp"
 #include "rom_region.hpp"
 
 #include <cstdio>
@@ -19,6 +20,29 @@ static int failures = 0;
     } while (0)
 
 int main() {
+    const auto& usa_addresses = kq9e::kUsaGameAddresses;
+    const auto& eu_addresses = kq9e::kEuropeGameAddresses;
+    CHECK(usa_addresses.link_frame == 0x0212C518u);
+    CHECK(eu_addresses.link_frame == 0x0212C538u);
+    CHECK(usa_addresses.netplay.busy_flag == 0x02FFFF96u);
+    CHECK(eu_addresses.netplay.busy_flag == 0x02FFFF96u);
+    CHECK(usa_addresses.netplay.entity_pool_begin == 0x0212F870u);
+    CHECK(eu_addresses.netplay.entity_pool_begin == 0x0212F890u);
+    CHECK(usa_addresses.netplay.mask_ranges[0].end == 0x02134870u);
+    CHECK(eu_addresses.netplay.mask_ranges[0].end == 0x02134890u);
+    CHECK(usa_addresses.netplay.mask_ranges[1].begin == 0x0216EF9Cu);
+    CHECK(eu_addresses.netplay.mask_ranges[1].begin == 0x0216EFBCu);
+    CHECK(usa_addresses.netplay.mask_ranges[2].begin == 0x0212CC90u);
+    CHECK(eu_addresses.netplay.mask_ranges[2].begin == 0x0212CCB0u);
+    CHECK(usa_addresses.netplay.mask_ranges[3].begin == 0x02176218u);
+    CHECK(eu_addresses.netplay.mask_ranges[3].begin == 0x02176238u);
+    CHECK(usa_addresses.netplay.mask_ranges[4].begin == 0x0212C818u);
+    CHECK(eu_addresses.netplay.mask_ranges[4].begin == 0x0212C838u);
+    CHECK(kq9e::game_addresses_for_code("KQ9E").link_frame == usa_addresses.link_frame);
+    CHECK(kq9e::game_addresses_for_code("KQ9V").link_frame == eu_addresses.link_frame);
+    CHECK(eu_addresses.netplay.rbdbg_swap_slots[0] == 0);
+    CHECK(eu_addresses.netplay.group_id == 0x00800602u);
+
     std::array<uint8_t, 16> header{};
     std::memcpy(header.data() + 0x0c, "KQ9E", 4);
     const auto* usa = kq9e::find_rom_region(header.data(), kq9e::kRomRegions[0].rom_size);
