@@ -361,6 +361,11 @@ def main() -> int:
         isa = parts[2]
         rest = parts[3:]
 
+        if section == "arm9i":
+            parts[0] = f"{u_va + delta:08x}"
+            fn_out.append(" ".join(parts) + f"  # EU ARM9i address +{delta:#x}")
+            fn_mapped += 1
+            continue
         if section != "main":
             fn_out.append(line)
             fn_mapped += 1
@@ -431,6 +436,10 @@ def main() -> int:
             continue
         parts = s.split()
         mod, u_va = parts[0], int(parts[1], 16)
+        if mod == "arm9i":
+            lb_out.append(f"{mod} {u_va + delta:08x}")
+            lb_mapped += 1
+            continue
         if mod != "main":
             lb_out.append(line)
             lb_mapped += 1
