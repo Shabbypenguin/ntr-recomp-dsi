@@ -109,6 +109,8 @@ Full instruction pair that changed (EU addresses shown):
 
 Both builds call `0x020198D4` (`OS_GetOwnerInfo`) into `sp` and inspect `ownerInfo.language` (`ldrb r0, [sp, #0]`):
 
+The language source was isolated with two USA ID-2 boots to frame 9,000, changing only one source at a time. With firmware user data set to 2 and TWLCFG0 byte `0x02000406` set to 1, both screen pixel hashes matched the ordinary English boot: top `88aa76c5837d128b4fe935893270cf346805d5aebb908f5ea03e5db2b1667fe6`, bottom `366edd81c22c1196ef02a2fdaa142ed8d1683bb51ac444ce10b64f3da7e96479`. With firmware set to 1 and TWLCFG0 set to 2, both matched the ordinary French boot: top `f731d5c3ddc508c05c0949ea11e9a0f45b6f04a7414aad06257d7f46c8f066ca`, bottom `a3c2846ee5cfc12447dca467ebce955e1efd13b2913c9f4cc7d57dacbb3754d0`. Therefore `OS_GetOwnerInfo()` uses **TWLCFG0**, not the firmware user-data copy. Production boot setup writes both consistently.
+
 - **USA** (`0x02082838`, size `0x60`): `1 -> 1` (en), `2 -> 2` (fr), `5 -> 3` (es), else `1`.
 - **EU** (`0x02082838`, size `0x80`): `cmp r0, #5; addls pc, pc, r0, lsl #2`:
   - `1` (English) -> `4` (`zeldat_eu_en.bin`, `subtask_eu_en.cmp`)

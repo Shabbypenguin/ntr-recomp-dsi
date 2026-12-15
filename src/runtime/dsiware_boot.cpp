@@ -18,7 +18,7 @@ static const uint8_t kHwInfoS[0x18] = {0x26,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0
 
 }  // namespace
 
-void setup_dsiware_boot(melonDS::DSi& n, const std::vector<uint8_t>& rom) {
+void setup_dsiware_boot(melonDS::DSi& n, const std::vector<uint8_t>& rom, uint8_t language) {
     auto rd32 = [&](uint32_t o) {
         return uint32_t(rom[o]) | uint32_t(rom[o + 1]) << 8 | uint32_t(rom[o + 2]) << 16 | uint32_t(rom[o + 3]) << 24;
     };
@@ -30,9 +30,12 @@ void setup_dsiware_boot(melonDS::DSi& n, const std::vector<uint8_t>& rom) {
     const uint32_t tid_lo = rd32(0x230), tid_hi = rd32(0x234);
     const bool dsiware = tid_hi & 0x04;
 
-    // System settings (TWLCFG0 body: English/US, name "Player"), and the console's serial info. melonDS takes them
-    // from the NAND's /shared1 and /sys files, which the virtual NAND does not have.
-    wr9(0x02000400, kTwlCfgBody, sizeof kTwlCfgBody);
+    // System settings (TWLCFG0 body: selected language, US, name "Player"), and console serial info. The game reads
+    // its language from TWLCFG0 at 0x02000406; firmware user data is kept in sync (see the EU-port research note).
+    uint8_t twl_cfg_body[sizeof kTwlCfgBody];
+    std::memcpy(twl_cfg_body, kTwlCfgBody, sizeof twl_cfg_body);
+    twl_cfg_body[0x06] = language;
+    wr9(0x02000400, twl_cfg_body, sizeof twl_cfg_body);
     for (uint32_t i = 0; i < 0x14; i += 4) n.ARM9Write32(0x02000600 + i, 0);
     wr9(0x02FFFD68, kHwInfoS, sizeof kHwInfoS);
 
