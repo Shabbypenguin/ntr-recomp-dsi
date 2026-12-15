@@ -202,6 +202,7 @@ void Arm7Core::start() {
 
 void Arm7Core::fiber_main(void* arg) {
     Arm7Core* self = static_cast<Arm7Core*>(arg);
+    self->rt_.cleanup_dead_fibers(self->fibers_);
     const u32 pc = self->fibers_[self->current_fiber_].start_pc;
     const u32 lr = self->cpu.r[14];
     self->call(pc);
@@ -885,11 +886,12 @@ void Arm7Core::resume_at(u32 pc) {
         fibers_.push_back({fiber_create(1u << 20, &Arm7Core::fiber_main, this), pc, true, false});
     }
     const u32 prev = current_fiber_;
-    if (!fibers_[prev].saved) fibers_[prev].alive = false;  // (kept: a rollback state may still need it)
+    if (!fibers_[prev].saved) fibers_[prev].alive = false;
     current_fiber_ = k;
     fibers_[k].saved = false;
     enter_fiber_lr_ring(prev, k);
     fiber_switch(fibers_[prev].fiber, fibers_[k].fiber);
+    rt_.cleanup_dead_fibers(fibers_);
 }
 
 void Arm7Core::enter_fiber_lr_ring(u32 prev, u32 k) {
@@ -905,6 +907,7 @@ void Arm7Core::discard_token(u32 pc) {
     if (!is_token(pc & ~1u)) return;
     const u32 k = ((pc & ~1u) - kFiberToken7Base) / 4;
     if (k < fibers_.size() && k != current_fiber_) fibers_[k].alive = false;
+    rt_.cleanup_dead_fibers(fibers_);
 }
 
 // OS_IrqHandler (see the header). Same register values at the handler as the original.
@@ -969,6 +972,7 @@ void Arm7Core::save(Saved& s) const {
         if (f.lr_ring) o.lr_ring.assign(f.lr_ring.get(), f.lr_ring.get() + NTR_LR_RING);
         else o.lr_ring.clear();
         if (f.fiber) fiber_save(f.fiber, o.image);
+        else o.image = {};
     }
     s.current_fiber = current_fiber_;
 }
@@ -986,8 +990,7 @@ void Arm7Core::load(const Saved& s) {
     std::memcpy(bank_irq_, s.bank_irq, sizeof bank_irq_);
     std::memcpy(bank_und_, s.bank_und, sizeof bank_und_);
     std::memcpy(fiq_usr_, s.fiq_usr, sizeof fiq_usr_);
-    // Fibers are never freed (a state may need them), so every saved one still exists; newer ones are dropped from
-    // the list (their memory is kept: they may belong to a state that is loaded again later).
+    rt_.restore_fibers(fibers_, s.fibers);
     std::vector<GuestFiber> keep;
     keep.reserve(s.fibers.size());
     for (size_t i = 0; i < s.fibers.size(); i++) {
@@ -1006,7 +1009,6 @@ void Arm7Core::load(const Saved& s) {
         keep.push_back(std::move(f));
     }
     fibers_.swap(keep);
-    for (GuestFiber& f : keep) f.fiber = nullptr;  // (not destroyed, see above)
     current_fiber_ = s.current_fiber;
     cpu.lr_ring = fibers_[current_fiber_].lr_ring ? fibers_[current_fiber_].lr_ring.get() : cpu.lr_ring;
     // map_pages() compares what it depends on and returns early when nothing moved; most loads
