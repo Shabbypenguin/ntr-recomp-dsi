@@ -63,6 +63,7 @@ struct VNand {
     uint8_t key[16] = {};   // AES key bytes
     uint8_t iv[16] = {};    // big-endian counter base
     bool dirty = false;
+    uint64_t save_gen = 0;
     bool stats_enabled = false;
     Stats stats{};
 };
@@ -336,6 +337,7 @@ void write_sector(uint32_t lba, const uint8_t* in) {
             if (o < g.save.size()) {
                 std::memcpy(g.save.data() + o, p, std::min<uint64_t>(kSector, g.save.size() - o));
                 g.dirty = true;
+                ++g.save_gen;
             }
             return;
         }
@@ -448,18 +450,37 @@ void write(uint64_t offset, const uint8_t* in, uint64_t len) {
 }
 
 bool save_dirty() { return g.dirty; }
+uint64_t save_generation() { return g.save_gen; }
 const std::vector<uint8_t>& save_image() { return g.save; }
 void restore_save(const std::vector<uint8_t>& img, bool dirty) {
     g.save = img;
     g.dirty = dirty;
+    ++g.save_gen;  // invalidate any in-flight commit_save() from the abandoned timeline
 }
-std::vector<uint8_t> take_save() {
-    g.dirty = false;
+std::vector<uint8_t> take_save_pending(uint64_t* out_gen) {
+    if (out_gen) *out_gen = g.save_gen;
     if (g.stats_enabled) {
         ++g.stats.save_take_calls;
         g.stats.save_bytes_taken += g.save.size();
     }
     return g.save;
+}
+bool commit_save(uint64_t gen) {
+    if (g.save_gen != gen) return false;
+    g.dirty = false;
+    return true;
+}
+std::vector<uint8_t> take_save() {
+    uint64_t gen = 0;
+    std::vector<uint8_t> img = take_save_pending(&gen);
+    commit_save(gen);
+    return img;
+}
+std::map<uint32_t, std::vector<uint8_t>> save_overlay() {
+    return g.overlay;
+}
+void restore_overlay(const std::map<uint32_t, std::vector<uint8_t>>& overlay) {
+    g.overlay = overlay;
 }
 
 void set_stats_enabled(bool enabled) noexcept { g.stats_enabled = enabled; }
