@@ -38,6 +38,16 @@ int main() {
     CHECK(eu_addresses.netplay.mask_ranges[3].begin == 0x02176238u);
     CHECK(usa_addresses.netplay.mask_ranges[4].begin == 0x0212C818u);
     CHECK(eu_addresses.netplay.mask_ranges[4].begin == 0x0212C838u);
+    CHECK(usa_addresses.netplay.mask_ranges[5].begin == 0x0212E4E0u);
+    CHECK(usa_addresses.netplay.mask_ranges[5].end == 0x0212E570u);
+    CHECK(eu_addresses.netplay.mask_ranges[5].begin == 0x0212E500u);
+    CHECK(eu_addresses.netplay.mask_ranges[5].end == 0x0212E590u);
+    CHECK(eu_addresses.netplay.mask_ranges[5].begin == usa_addresses.netplay.mask_ranges[5].begin + 0x20u);
+    CHECK(eu_addresses.netplay.mask_ranges[5].end == usa_addresses.netplay.mask_ranges[5].end + 0x20u);
+    constexpr uint32_t usa_linked_list_pool = 0x0212E570u;
+    constexpr uint32_t eu_linked_list_pool = 0x0212E590u;
+    CHECK(usa_addresses.netplay.mask_ranges[5].end <= usa_linked_list_pool);
+    CHECK(eu_addresses.netplay.mask_ranges[5].end <= eu_linked_list_pool);
     CHECK(kq9e::game_addresses_for_code("KQ9E").link_frame == usa_addresses.link_frame);
     CHECK(kq9e::game_addresses_for_code("KQ9V").link_frame == eu_addresses.link_frame);
     CHECK(eu_addresses.netplay.rbdbg_swap_slots[0] == 0);
