@@ -1,0 +1,55 @@
+From c70a7922c112df08e4f23cc7113210eb921c8228 Mon Sep 17 00:00:00 2001
+From: Shabbypenguin <Shabbypenguin@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 05:44:53 -0500
+Subject: [PATCH] feat(setup): accept a .cia file as the ROM source
+
+Setup now reads the DSiWare ROM out of a CIA (dropped on the window, chosen in the
+dialog or passed on the command line). Every section offset is bounds-checked, the
+content is verified against the TMD's SHA-256, and an encrypted CIA gets a clear message
+asking the user to decrypt it with their own tools. The extracted ROM then goes through
+the existing size, game-code and identity checks unchanged. Tests build a synthetic CIA,
+so no game data is involved.
+---
+ kq9e/CMakeLists.txt | 2 +-
+ kq9e/setup.cpp      | 6 +++++-
+ 2 files changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/kq9e/CMakeLists.txt b/kq9e/CMakeLists.txt
+index aaf0d4a..e004f6b 100644
+--- a/kq9e/CMakeLists.txt
++++ b/kq9e/CMakeLists.txt
+@@ -104,7 +104,7 @@ target_include_directories(kq9e_imgui PUBLIC ${KQ9E_IMGUI})
+ target_compile_definitions(kq9e_imgui PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS)
+ target_link_libraries(kq9e_imgui PUBLIC SDL3::SDL3-static)
+ 
+-add_executable(FourSwordsRecomp WIN32 app.cpp app_settings.cpp paths.cpp online_ui.cpp screen_filter.cpp setup.cpp ui_shot.cpp ui_theme.cpp kq9e_hooks.cpp module_loader.cpp
++add_executable(FourSwordsRecomp WIN32 app.cpp app_settings.cpp paths.cpp online_ui.cpp screen_filter.cpp setup.cpp cia.cpp ui_shot.cpp ui_theme.cpp kq9e_hooks.cpp module_loader.cpp
+                ${KQ9E_ASSETS})
+ if(WIN32)
+   target_sources(FourSwordsRecomp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/res/app.rc)
+diff --git a/kq9e/setup.cpp b/kq9e/setup.cpp
+index 4896bd2..4f74a67 100644
+--- a/kq9e/setup.cpp
++++ b/kq9e/setup.cpp
+@@ -14,6 +14,7 @@
+ #include <vector>
+ 
+ #include "dsi_swi.hpp"
++#include "cia.hpp"
+ #include "ntr/recomp.h"
+ #include "ntr/rom.hpp"
+ #include "ntr/process.hpp"
+@@ -258,9 +259,12 @@ std::string run(const fs::path& base, const fs::path& rom_source, const Callback
+         const fs::path src = rom_source.empty() ? dir / "rom.nds" : rom_source;
+         std::vector<uint8_t> rom = read_all(src);
+         if (rom.empty()) return "Cannot read " + src.string() + ".";
++        std::vector<uint8_t> extracted;
++        if (const std::string err = cia_extract_rom(rom, extracted, kRomSize, kRomSize); !err.empty()) return err;
++        rom.swap(extracted);
+         if (rom.size() != kRomSize || std::memcmp(&rom[0xC], kGameCode, 4) != 0)
+             return "This isn't a Four Swords Anniversary Edition (USA) DSiWare dump (game code KQ9E, " +
+-                   std::to_string(kRomSize) + " bytes). Archives (.zip, .7z) need to be extracted first.";
++                   std::to_string(kRomSize) + " bytes). Archives (.zip, .7z) need to be extracted first; CIA files are supported.";
+         const bool was_plain = arm9i_plain(rom);
+         if (was_plain) ntr::vnand::modcrypt_decrypt(rom);  // CTR: the same operation encrypts again
+         {
