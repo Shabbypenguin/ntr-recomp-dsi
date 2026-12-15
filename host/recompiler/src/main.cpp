@@ -93,7 +93,10 @@ int main(int argc, char** argv) {
             }
         }
 
-        recomp::EmitStats stats = recomp::emit_c(program, analysis, out_dir);
+        recomp::EmitOptions opt;
+        opt.rom_sha1 = ntr::to_hex(rom.sha1());
+        opt.config_id = std::filesystem::path(config_dir).filename().string();
+        recomp::EmitStats stats = recomp::emit_c(program, analysis, out_dir, opt);
         double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         std::printf("functions: %zu (%zu seeded, %zu discovered), instructions: %zu, jump tables: %zu\n",
                     stats.functions, program.config.functions.size(), analysis.discovered, stats.instructions, tables);

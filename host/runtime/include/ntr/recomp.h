@@ -81,7 +81,7 @@ typedef struct NtrOverlayInfo {
  * links against nothing. Its one exported function, ntr_game_load, is given the runtime's services and the game's
  * hooks by the host, and returns the tables of recompiled functions. Bump NTR_ABI_VERSION whenever this interface or
  * the generated code's meaning changes: a module built for another version is refused (and rebuilt by setup). */
-#define NTR_ABI_VERSION 2u
+#define NTR_ABI_VERSION 3u
 
 #define NTR_RUNTIME_SERVICES(X) \
     X(uint32_t, read32_slow, (NtrCpu* c, uint32_t addr)) \
@@ -131,6 +131,8 @@ typedef struct NtrGameInfo {
     size_t function_count;
     const NtrOverlayInfo* overlays;
     size_t overlay_count;
+    char rom_sha1[41];  /* lowercase hex SHA-1 of the ROM this module was built from (empty for raw tests) */
+    char config_id[64]; /* config identifier (e.g. directory leaf name), NUL-terminated */
 } NtrGameInfo;
 
 /* The module's entry point; NULL if the module cannot work with this host. */

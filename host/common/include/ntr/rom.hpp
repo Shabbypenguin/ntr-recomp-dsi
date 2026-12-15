@@ -34,7 +34,9 @@ std::string to_hex(std::span<const uint8_t> bytes);
 std::vector<uint8_t> blz_decompress(std::span<const uint8_t> in);
 // [MODS] BLZ compression and LZ11 codecs for Stage C archive repacking.
 std::vector<uint8_t> blz_compress(std::span<const uint8_t> raw);
-std::vector<uint8_t> lz11_decompress(std::span<const uint8_t> in);
+inline constexpr size_t kLz11DefaultMaxOutput = 64u * 1024u * 1024u;  // 64 MiB safety cap
+std::vector<uint8_t> lz11_decompress(std::span<const uint8_t> in,
+                                     size_t max_output = kLz11DefaultMaxOutput);
 std::vector<uint8_t> lz11_compress(std::span<const uint8_t> raw);
 
 struct RomHeader {
