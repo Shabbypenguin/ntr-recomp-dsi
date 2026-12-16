@@ -64,3 +64,13 @@ rebuilds the digest tables, header HMAC and CRC so the patched ROM still validat
 melonDS while melonDS stays in charge (patch 0016). In Four Swords every operation was CTR on key slot 3, the
 console-unique eMMC key; `docs/STORAGE.md` has the measurements. Patch 0017 adds the virtual NAND's save image to
 rollback snapshots.
+
+## 6. Other recent pieces
+
+- **CIA input** (patch 0018): Setup accepts an unencrypted `.cia` and extracts the game with `src/common/cia.*`.
+- **A second region** (0019): the European dump (`KQ9V`) runs from a config derived with `tools/make_eu_config.py`.
+- **Rollback and saves** (0020): a rollback invalidates the other snapshots, saves are acknowledged only on
+  success, and the virtual NAND's overlay is part of the saved state.
+- **Module identity** (0021): the generated game module records which ROM it was built from, so a module built from
+  one dump isn't loaded with another.
+- **ARM7 state loads** no longer force a full page remap (in `arm7core.cpp`'s history), which matters for rollback.

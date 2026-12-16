@@ -68,6 +68,11 @@ the compare-then-take-over method used for each piece of hardware, and the traps
   NitroSDK game, DS or DSi.
 - **Measuring tools.** `NTR_INTERP_CENSUS` counts interpreted instructions per entry point on both CPUs, and the
   interpreter fallback is loud by default, so nothing falls back silently.
+- **DSiWare from a 3DS.** Setup accepts an unencrypted `.cia` (how DSiWare is often dumped from a 3DS) as well as
+  a plain `.nds` image, and pulls the game out of it (`src/common/cia.*`).
+- **Porting to another region.** `tools/make_eu_config.py` derives the European release's recompiler config from
+  the USA one and both dumps (addresses only, never ROM bytes), and `docs/REGION_PORT_KQ9E_EU.md` records how the
+  two releases differ. The pattern carries to other titles with near-identical regional builds.
 - **A DSi AES model.** A native AES-CTR implementation of the DSi's crypto engine, checked against melonDS's
   (243 operations, no mismatches).
 - **The ARM7 recompile** (below).
@@ -130,10 +135,12 @@ second DSi game using it would be the real test.
 | `src/runtime/interp_census.*` | The interpreter census (`NTR_INTERP_CENSUS`) |
 | `src/runtime/dsi_aes.*`, `aes_shadow.*` | The native DSi AES-CTR model and its comparator against melonDS |
 | `src/common/rom_patch.*`, `sha1.cpp` | File-system patching with DSi re-signing |
+| `src/common/cia.*` | Extracts the game from an unencrypted `.cia` |
 | `host/common/`, `host/recompiler/`, `host/runtime/` | Upstream ntr-recomp files changed for DSi and the ARM7, with their full history |
 | `integration/patches/` | Changes to the host runtime, hooks and build, one patch per original commit |
 | `examples/kq9e/` | Four Swords' ARM7 seed list, hook list and hook glue |
 | `tools/arm7_seeds.py` | Generates ARM7 function seeds from a ROM |
+| `tools/make_eu_config.py`, `docs/REGION_PORT_KQ9E_EU.md` | Deriving a second region's config; how Four Swords' USA and European builds differ |
 | `tools/rominfo/` | ROM identity and file-system extraction tool |
 | `tools/dsd_prep.py`, `patches/dsd-twl.diff` | Research tooling: makes a DSi ROM readable by ds-decomp |
 | `patches/melonDS-dsi.diff` | Debug patch for melonDS used during bring-up |
@@ -148,6 +155,8 @@ second DSi game using it would be the real test.
 | Path in the docs | Path here |
 |---|---|
 | `runtime/src/arm7core.cpp`, `vnand.cpp`, `dsi_swi.cpp`, `dsiware_boot.cpp`, `interp_census.cpp`, `dsi_aes.cpp` | `src/runtime/` |
+| `docs/research/ARM7.md`, `CART_BOOT.md`, `STORAGE.md` and the other research notes | `docs/` |
+| `kq9e/cia.cpp`, `docs/research/kq9e-eu-port.md` | `src/common/cia.cpp`, `docs/REGION_PORT_KQ9E_EU.md` |
 | `common/src/rom.cpp`, `recompiler/src/...`, `runtime/src/swi.cpp`, `melon_platform.cpp` | `host/...` (same path below `host/`) |
 | `kq9e/config/arm7.txt`, `hooks.txt`, `kq9e/kq9e_hooks.cpp` | `examples/kq9e/...` |
 | `kq9e/tools/arm7_seeds.py` | `tools/arm7_seeds.py` |
@@ -168,6 +177,9 @@ line naming the repository and commit it came from.
   with Antigravity had no commit history: Windows verification with the recompiled ARM7 on by default, and DSi
   re-signing for mods.
 - **2026-12-09 onwards (FSAE-Recomp, OpenCode agents).** For example `291e92e`, Four Swords in the known-ROM table.
+- **Later imports** arrive as merge commits ("Import FSAE-Recomp history up to ..."), so published commits never
+  change. On 2026-12-15 FSAE-Recomp restarted its main branch from one squashed 0.5.2 commit; the imports follow its
+  full history branch instead, so nothing is lost.
 - **2026-12-13, a second import (`84ccf3a`).** Merges in the FSAE-Recomp work since the first import: the native
   ARM7 BIOS calls and their self-check, the ARM9 boot-stub fix, the interpreter census, the DSi AES model and the
   measurement docs. The merge keeps the first import's commits as they were.
