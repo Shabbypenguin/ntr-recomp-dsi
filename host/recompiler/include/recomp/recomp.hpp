@@ -164,6 +164,9 @@ std::optional<int> static_target_module(const Program& program, int from_module,
 struct EmitOptions {
     // Fixed shard count so build systems know the output file names (funcs_000.c .. funcs_NNN.c) in advance.
     size_t shards = 64;
+    // Identity embedded in NtrGameInfo so the runtime rejects stale or swapped modules before booting.
+    std::string rom_sha1;
+    std::string config_id;
 };
 
 struct EmitStats {

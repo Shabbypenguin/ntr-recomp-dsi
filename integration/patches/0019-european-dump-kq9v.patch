@@ -1,0 +1,364 @@
+From 5e1a7f55dd71ea049a1909c2a9f654c2896c72b7 Mon Sep 17 00:00:00 2001
+From: Shabbypenguin <Shabbypenguin@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 07:15:58 -0500
+Subject: [PATCH] feat(eu): set up and run the European dump (KQ9V)
+
+Setup knows both dumps through one table (game code, size, identity SHA-1, config set)
+and builds the matching module. Hook addresses are chosen from the ROM's game code; the
+USA state hashes are byte-identical to the stored baseline and to the previous build.
+The EU build boots and runs 9,000 frames with identical hashes on two runs and no call
+into an unmapped secure-area wrapper. Rooms are tagged by region, so a USA and a EU
+client are refused with a clear message. EU two-player play is not yet verified.
+---
+ kq9e/CMakeLists.txt | 15 +++++++--
+ kq9e/kq9e_hooks.cpp | 77 ++++++++++++++++++++++++++-------------------
+ kq9e/setup.cpp      | 58 +++++++++++++++++++---------------
+ 3 files changed, 88 insertions(+), 62 deletions(-)
+
+diff --git a/kq9e/CMakeLists.txt b/kq9e/CMakeLists.txt
+index e004f6b..a214313 100644
+--- a/kq9e/CMakeLists.txt
++++ b/kq9e/CMakeLists.txt
+@@ -81,9 +81,18 @@ set(KQ9E_EMBED_DIR ${CMAKE_CURRENT_BINARY_DIR}/embed)
+ set(KQ9E_EMBED_FILES "")
+ # [ARM7-WIN] Include arm7.txt in the embedded config assets so FourSwordsRecomp.exe's built-in setup
+ # recompiles ARM7 modules too (previously only the dev-mode KQ9E_ROM rule depended on arm7.txt).
+-foreach(f functions.txt arm7.txt labels.txt hooks.txt regions.txt)
+-  configure_file(${KQ9E_CONFIG}/${f} ${KQ9E_EMBED_DIR}/kq9e/${f} COPYONLY)
+-  list(APPEND KQ9E_EMBED_FILES ${KQ9E_EMBED_DIR}/kq9e/${f})
++foreach(region_dir IN ITEMS "" "eu")
++  foreach(f functions.txt arm7.txt labels.txt hooks.txt regions.txt)
++    if(region_dir STREQUAL "")
++      set(src ${KQ9E_CONFIG}/${f})
++      set(dst ${KQ9E_EMBED_DIR}/kq9e/${f})
++    else()
++      set(src ${CMAKE_SOURCE_DIR}/kq9e/config/${region_dir}/${f})
++      set(dst ${KQ9E_EMBED_DIR}/kq9e/${region_dir}/${f})
++    endif()
++    configure_file(${src} ${dst} COPYONLY)
++    list(APPEND KQ9E_EMBED_FILES ${dst})
++  endforeach()
+ endforeach()
+ configure_file(${CMAKE_SOURCE_DIR}/runtime/include/ntr/recomp.h ${KQ9E_EMBED_DIR}/recomp.h COPYONLY)
+ list(APPEND KQ9E_EMBED_FILES ${KQ9E_EMBED_DIR}/recomp.h)
+diff --git a/kq9e/kq9e_hooks.cpp b/kq9e/kq9e_hooks.cpp
+index b75ca59..5f5a49f 100644
+--- a/kq9e/kq9e_hooks.cpp
++++ b/kq9e/kq9e_hooks.cpp
+@@ -15,13 +15,25 @@
+ 
+ namespace {
+ 
+-// TWL SDK addresses (KQ9E, USA).
+-constexpr uint32_t kOsIrqTable = 0x02FE0020;              // OS_IRQTable (the game's DTCM is at 0x02FE0000)
+-constexpr uint32_t kOsIrqHandlerThreadSwitch = 0x01FF8148;  // OS_IrqHandler_ThreadSwitch (ITCM)
++struct GameAddresses {
++    uint32_t irq_table, irq_thread_switch;
++    uint32_t link_frame, link_state, input_ring, pad_now, pad_trig;
++    uint32_t guest_call_0, guest_call_1, guest_call_2, guest_call_3, copy8;
++    uint32_t wm_step, wm_status, svc_wait, svc_crc;
++};
++constexpr GameAddresses kUsa{
++    0x02FE0020, 0x01FF8148, 0x0212C518, 0x0212C988, 0x02134C90, 0x0212C564, 0x0212C56C,
++    0x020909A8, 0x0208DA2C, 0x0208DE34, 0x02092190, 0x02015AC8, 0x02020564, 0x021CC860,
++    0x02004146, 0x020044AA};
++constexpr GameAddresses kEurope{
++    0x02FE0020, 0x01FF8148, 0x0212C538, 0x0212C9A8, 0x02134CB0, 0x0212C584, 0x0212C58C,
++    0x020909C8, 0x0208DA4C, 0x0208DE54, 0x020921B0, 0x02015AC8, 0x02020564, 0x021CC880,
++    0x020046B8, 0x0200457C};
++const GameAddresses* g_addresses = &kUsa;
+ 
+ }  // namespace
+ 
+-extern "C" void kq9e_os_irq_handler(NtrCpu* c) { ntr::nitro::irq_handler(c, kOsIrqTable, kOsIrqHandlerThreadSwitch); }
++extern "C" void kq9e_os_irq_handler(NtrCpu* c) { ntr::nitro::irq_handler(c, g_addresses->irq_table, g_addresses->irq_thread_switch); }
+ // The ARM7's OS_IrqHandler (0x037C3DD0): IRQ tables 0x037E4F84 (IE/IF) and 0x037E4F48 (IE2/IF2), registers saved at
+ // 0x037FC4C8, OS_IrqHandler_ThreadSwitch at 0x037C3E90 (the addresses in its literal pool).
+ extern "C" void kq9e_arm7_irq_handler(NtrCpu* c) { ntr::arm7::irq_dispatch(c, 0x037E4F84, 0x037E4F48, 0x037FC4C8, 0x037C3E90); }
+@@ -32,11 +44,6 @@ extern "C" void kq9e_arm7_irq_handler(NtrCpu* c) { ntr::arm7::irq_dispatch(c, 0x
+ // frame-3 (0x02029650): an input delay of 2 frames, matching the hardware's DataSharing latency. KQ9E_INPUT_DELAY=D
+ // moves both by D-2 frames.
+ namespace {
+-constexpr uint32_t kLinkFrame = 0x0212C518;   // u32: link frame number
+-constexpr uint32_t kLinkState = 0x0212C988;   // +3: player bitmap, +8: link mode
+-constexpr uint32_t kInputRing = 0x02134C90;   // u16[4][16]
+-constexpr uint32_t kPadNow = 0x0212C564;      // u16[4]: buttons held this frame (0x02029650 stores r7 here)
+-constexpr uint32_t kPadTrig = 0x0212C56C;     // u16[4]: newly pressed this frame (r8)
+ int input_delay() {
+     if (const int nd = fsr::net::input_delay(); nd != 2) return nd;
+     static const int d = [] {
+@@ -57,36 +64,36 @@ extern "C" int kq9e_link_inputs_ready(NtrCpu* c) {
+     const int d = input_delay();
+     if (d == 2) return 0;
+     const uint32_t r4 = c->r[4], r5 = c->r[5];
+-    guest_call(c, 0x020909A8);
++    guest_call(c, g_addresses->guest_call_0);
+     const uint32_t obj = c->r[0];
+-    guest_call(c, 0x0208DA2C);
+-    const uint32_t frame = ntr_rd32(c, kLinkFrame);
+-    const uint32_t players = ntr_rd8(c, kLinkState + 3);
++    guest_call(c, g_addresses->guest_call_1);
++    const uint32_t frame = ntr_rd32(c, g_addresses->link_frame);
++    const uint32_t players = ntr_rd8(c, g_addresses->link_state + 3);
+     const uint32_t idx = (frame - uint32_t(d)) & 0xF;
+     // Frames before the session's first count as "no buttons, ready": the game's own init (0x0202877C) marks only
+     // the 2 frames before it so, enough for its delay of 2; with more delay the older slots stay "none yet".
+     bool ready = true;
+     if (int32_t(frame) - d >= 0)
+         for (int p = 0; p < 4; p++)
+-            if ((players & (1u << p)) && ntr_rd16(c, kInputRing + p * 0x20 + idx * 2) == 0xC000) ready = false;
++            if ((players & (1u << p)) && ntr_rd16(c, g_addresses->input_ring + p * 0x20 + idx * 2) == 0xC000) ready = false;
+     // As the original (0x020289E0..): mode 2 when everyone's buttons for the frame are in (or, in the other branch,
+     // when 0x02092190 says 0); otherwise the 0x34-byte copy.
+-    guest_call(c, 0x0208DE34);
++    guest_call(c, g_addresses->guest_call_2);
+     bool go;
+     if (c->r[0] == 0) {
+         go = ready;
+     } else {
+         c->r[0] = obj;
+-        guest_call(c, 0x02092190);
++        guest_call(c, g_addresses->guest_call_3);
+         go = c->r[0] == 0;
+     }
+     if (go) {
+-        ntr_wr32(c, kLinkState + 8, 2);
++        ntr_wr32(c, g_addresses->link_state + 8, 2);
+     } else {
+-        c->r[0] = 0x0212C9CC;
+-        c->r[1] = 0x0212C998;
++        c->r[0] = g_addresses->link_state + 0x44;
++        c->r[1] = g_addresses->link_state + 0x10;
+         c->r[2] = 0x34;
+-        guest_call(c, 0x02015AC8);
++        guest_call(c, g_addresses->copy8);
+     }
+     c->r[4] = r4;
+     c->r[5] = r5;
+@@ -97,8 +104,8 @@ extern "C" int kq9e_link_inputs_ready(NtrCpu* c) {
+ extern "C" int kq9e_link_take_inputs(NtrCpu* c) {
+     const int d = input_delay();
+     if (d == 2) return 0;
+-    guest_call(c, 0x020909A8);
+-    const uint32_t frame = ntr_rd32(c, kLinkFrame);
++    guest_call(c, g_addresses->guest_call_0);
++    const uint32_t frame = ntr_rd32(c, g_addresses->link_frame);
+     const int32_t cur_frame = int32_t(frame) - d - 1;
+     const uint32_t idx = uint32_t(cur_frame) & 0xF;
+     // F4: a delay increase re-reads an older ring slot. Suppress edge synthesis on that frame so a
+@@ -113,7 +120,7 @@ extern "C" int kq9e_link_take_inputs(NtrCpu* c) {
+     if (log) {
+         std::fprintf(log, "%u", frame);
+         for (uint32_t p = 0; p < 4; p++)
+-            std::fprintf(log, " %04x", int32_t(frame) - d - 1 < 0 ? 0 : ntr_rd16(c, kInputRing + p * 0x20 + idx * 2) & 0x1FFF);
++            std::fprintf(log, " %04x", int32_t(frame) - d - 1 < 0 ? 0 : ntr_rd16(c, g_addresses->input_ring + p * 0x20 + idx * 2) & 0x1FFF);
+         std::fprintf(log, "\n");
+         std::fflush(log);
+     }
+@@ -121,10 +128,10 @@ extern "C" int kq9e_link_take_inputs(NtrCpu* c) {
+         // Frames before the session's first are "no buttons" (with delay 2 the first packets' history fills
+         // those slots with 0xC000; with more delay they would hold leftovers that differ between consoles).
+         const bool before_start = int32_t(frame) - d - 1 < 0;
+-        const uint32_t now = before_start ? 0 : ntr_rd16(c, kInputRing + p * 0x20 + idx * 2) & 0x1FFF;
+-        const uint32_t trig = (reconsume || int32_t(frame) < 8) ? 0 : (now & ~ntr_rd16(c, kPadNow + p * 2)) & 0xFFFF;
+-        ntr_wr16(c, kPadTrig + p * 2, trig);
+-        ntr_wr16(c, kPadNow + p * 2, now);
++        const uint32_t now = before_start ? 0 : ntr_rd16(c, g_addresses->input_ring + p * 0x20 + idx * 2) & 0x1FFF;
++        const uint32_t trig = (reconsume || int32_t(frame) < 8) ? 0 : (now & ~ntr_rd16(c, g_addresses->pad_now + p * 2)) & 0xFFFF;
++        ntr_wr16(c, g_addresses->pad_trig + p * 2, trig);
++        ntr_wr16(c, g_addresses->pad_now + p * 2, now);
+     }
+     return 1;
+ }
+@@ -165,11 +172,10 @@ extern "C" void kq9e_wm_receive(NtrCpu* c) {
+             wm_dump(c, "bss", 0, ntr_rd32(c, c->r[1] + 0x10));
+         // WMStatus (address given in the ENABLE command): the words that changed since the last callback.
+         static uint32_t prev[0x900 / 4];
+-        constexpr uint32_t kStatus = 0x021CC860;
+         FILE* f = wm_trace();
+         std::fprintf(f, "  status");
+         for (uint32_t i = 0; i < 0x900 / 4; i++) {
+-            const uint32_t v = ntr_rd32(c, kStatus + i * 4);
++            const uint32_t v = ntr_rd32(c, g_addresses->wm_status + i * 4);
+             if (v != prev[i]) std::fprintf(f, " %03x=%08x", i * 4, v);
+             prev[i] = v;
+         }
+@@ -181,7 +187,6 @@ extern "C" void kq9e_wm_receive(NtrCpu* c) {
+ // KQ9E_DS_EXTRA=L delays every data set the game receives by L more steps (on top of the hardware's 2), the same
+ // on every console, to test how the game copes with a longer DataSharing latency.
+ namespace {
+-constexpr uint32_t kWmStepDataSharing = 0x02020564;
+ constexpr uint32_t kWmDataSetSize = 512;  // WMDataSet: aidBitmap, receivedBitmap, 508 bytes of data
+ constexpr uint32_t kWmErrNoDataset = 5;
+ bool g_in_step = false;
+@@ -206,7 +211,7 @@ extern "C" int kq9e_wm_step_datasharing(NtrCpu* c) {
+     uint8_t sent[56];
+     for (int i = 0; i < 56; i++) sent[i] = uint8_t(ntr_rd8(c, send + i));
+     g_in_step = true;
+-    ntr_call(c, kWmStepDataSharing);
++    ntr_call(c, g_addresses->wm_step);
+     g_in_step = false;
+     uint32_t res = c->r[0];
+     if (trace) {
+@@ -248,7 +253,7 @@ extern "C" int kq9e_wm_step_datasharing(NtrCpu* c) {
+ // BIOS call wrappers in the encrypted secure area (hooks.txt): svc N, then return.
+ extern "C" void kq9e_svc_BitUnPack(NtrCpu* c) { ntr_swi(c, 0x10, 0x0200406eu); }
+ extern "C" void kq9e_svc_Div(NtrCpu* c) { ntr_swi(c, 0x09, 0x020040d8u); }
+-extern "C" void kq9e_svc_WaitByLoop(NtrCpu* c) { ntr_swi(c, 0x03, 0x02004146u); }
++extern "C" void kq9e_svc_WaitByLoop(NtrCpu* c) { ntr_swi(c, 0x03, g_addresses->svc_wait); }
+ extern "C" void kq9e_svc_RLUnCompReadByCallbackWrite16bit(NtrCpu* c) { ntr_swi(c, 0x15, 0x020041a6u); }
+ extern "C" void kq9e_svc_CpuSet(NtrCpu* c) { ntr_swi(c, 0x0b, 0x02004224u); }
+ extern "C" void kq9e_svc_CpuFastSet(NtrCpu* c) { ntr_swi(c, 0x0c, 0x020042a4u); }
+@@ -256,7 +261,7 @@ extern "C" void kq9e_svc_HuffUnCompReadByCallback(NtrCpu* c) { ntr_swi(c, 0x13,
+ extern "C" void kq9e_svc_RLUnCompReadNormalWrite8bit(NtrCpu* c) { ntr_swi(c, 0x14, 0x0200437au); }
+ extern "C" void kq9e_svc_LZ77UnCompReadByCallbackWrite16bit(NtrCpu* c) { ntr_swi(c, 0x12, 0x020043d4u); }
+ extern "C" void kq9e_svc_SoftReset(NtrCpu* c) { ntr_swi(c, 0x00, 0x0200443cu); }
+-extern "C" void kq9e_svc_GetCRC16(NtrCpu* c) { ntr_swi(c, 0x0e, 0x020044aau); }
++extern "C" void kq9e_svc_GetCRC16(NtrCpu* c) { ntr_swi(c, 0x0e, g_addresses->svc_crc); }
+ extern "C" void kq9e_svc_Mod(NtrCpu* c) { ntr_swi(c, 0x09, 0x020044fcu); c->r[0] = c->r[1]; }
+ extern "C" void kq9e_svc_IntrWait(NtrCpu* c) { ntr_swi(c, 0x04, 0x02004558u); }
+ extern "C" void kq9e_svc_IsDebugger(NtrCpu* c) { ntr_swi(c, 0x0f, 0x020045c6u); }
+@@ -267,6 +272,12 @@ extern "C" void kq9e_svc_LZ77UnCompReadNormalWrite8bit(NtrCpu* c) { ntr_swi(c, 0
+ 
+ namespace kq9e {
+ 
++void set_game_code(const char* game_code) {
++    if (!game_code) return;
++    if (std::memcmp(game_code, "KQ9V", 4) == 0) g_addresses = &kEurope;
++    else g_addresses = &kUsa;
++}
++
+ void* find_hook(const char* name) {
+     fsr::net::init_from_env();  // online play's frame clock; KQ9E_NET joins a room for testing
+     struct Hook {
+diff --git a/kq9e/setup.cpp b/kq9e/setup.cpp
+index 4f74a67..687dd71 100644
+--- a/kq9e/setup.cpp
++++ b/kq9e/setup.cpp
+@@ -18,6 +18,7 @@
+ #include "ntr/recomp.h"
+ #include "ntr/rom.hpp"
+ #include "ntr/process.hpp"
++#include "rom_region.hpp"
+ #include "recomp/recomp.hpp"
+ #include "ui_assets.hpp"
+ #include "vnand.hpp"
+@@ -43,12 +44,10 @@ constexpr const char* kLinkerName = "ld.lld";
+ #endif
+ constexpr int kManifestFormat = 1;
+ 
+-// The supported dump: Four Swords Anniversary Edition (USA, KQ9E), identified by the SHA-1 of the DSiWare SRL with its
+-// modcrypt areas encrypted (as on a console) and the secure area (0x4000-0x47FF) zeroed, so dumps whose secure area or
+-// modcrypt was already decrypted are recognised too.
+-constexpr const char* kGameCode = "KQ9E";
+-constexpr const char* kIdentitySha1 = "8d77ab26c662a587d7cdebeffea4f512539ee0d6";
+-constexpr size_t kRomSize = 14496768;
++using Region = RomRegion;
++const Region* region_for_code(const uint8_t* rom, size_t size) {
++    return find_rom_region(rom, size);
++}
+ 
+ // [ARM7-WIN] Added "arm7.txt" so built-in setup extracts ARM7 seeds and includes them in generator_id().
+ const char* const kConfigFiles[] = {"functions.txt", "arm7.txt", "labels.txt", "hooks.txt", "regions.txt"};
+@@ -79,10 +78,10 @@ std::string hex(const uint8_t* p, size_t n) {
+ }
+ 
+ // What identifies a build: the embedded config, the module header, the ABI and the recompiler revision.
+-std::string generator_id() {
+-    std::string blob = std::to_string(kRecompilerRevision) + ":" + std::to_string(NTR_ABI_VERSION);
++std::string generator_id(const Region& region) {
++    std::string blob = std::to_string(kRecompilerRevision) + ":" + std::to_string(NTR_ABI_VERSION) + ":" + region.name;
+     for (const char* f : kConfigFiles)
+-        if (const ui::Asset* a = ui::find_asset(std::string("kq9e/") + f)) blob.append(reinterpret_cast<const char*>(a->data), a->size);
++        if (const ui::Asset* a = ui::find_asset(std::string(region.config_dir) + f)) blob.append(reinterpret_cast<const char*>(a->data), a->size);
+     if (const ui::Asset* a = ui::find_asset("recomp.h")) blob.append(reinterpret_cast<const char*>(a->data), a->size);
+     uint8_t h[20];
+     ntr::dsi::sha1(reinterpret_cast<const uint8_t*>(blob.data()), uint32_t(blob.size()), h);
+@@ -110,6 +109,15 @@ bool arm9i_plain(const std::vector<uint8_t>& r) {
+     return run_size + 0x14 == size && run >= 0x02000000 && run < 0x03000000;
+ }
+ 
++bool identity_matches(std::vector<uint8_t> rom, const Region& region) {
++    if (rom.size() != region.rom_size) return false;
++    if (arm9i_plain(rom)) ntr::vnand::modcrypt_decrypt(rom);
++    std::fill(rom.begin() + 0x4000, rom.begin() + 0x4800, 0);
++    uint8_t hash[20];
++    ntr::dsi::sha1(rom.data(), uint32_t(rom.size()), hash);
++    return hex(hash, sizeof hash) == region.identity_sha1;
++}
++
+ std::string build_module(const Toolchain& tc, const fs::path& gen, const fs::path& include, const fs::path& obj_dir,
+                          const fs::path& out_module, const Callbacks& cb, float from, float to) {
+     std::vector<fs::path> sources;
+@@ -220,18 +228,21 @@ Status check(const fs::path& base) {
+         return it == m.end() ? std::string() : it->second;
+     };
+     std::error_code ec;
+-    s.rom_kept = fs::is_regular_file(dir / "rom.nds", ec) && fs::file_size(dir / "rom.nds", ec) == kRomSize;
++    s.rom_kept = fs::is_regular_file(dir / "rom.nds", ec);
+     if (m.empty()) {
+         s.reason = "The game has not been set up yet.";
+         return s;
+     }
+-    if (get("format") != std::to_string(kManifestFormat) || get("generator") != generator_id()) {
++    std::vector<uint8_t> rom = s.rom_kept ? read_all(dir / "rom.nds") : std::vector<uint8_t>{};
++    const Region* region = rom.empty() ? nullptr : region_for_code(rom.data(), rom.size());
++    if (!region || rom.size() != region->rom_size || !identity_matches(rom, *region) || get("region") != region->name ||
++        get("format") != std::to_string(kManifestFormat) || get("generator") != generator_id(*region)) {
+         s.reason = "This version builds the game differently, so it has to be set up again.";
+         return s;
+     }
+     s.rom = dir / "rom.nds";
+     s.module = dir / kModuleName;
+-    if (!fs::is_regular_file(s.rom, ec) || !fs::is_regular_file(s.module, ec) || fs::file_size(s.rom, ec) != kRomSize) {
++    if (!fs::is_regular_file(s.rom, ec) || !fs::is_regular_file(s.module, ec)) {
+         s.reason = "Some of the game's files are missing, so it has to be set up again.";
+         return s;
+     }
+@@ -260,21 +271,15 @@ std::string run(const fs::path& base, const fs::path& rom_source, const Callback
+         std::vector<uint8_t> rom = read_all(src);
+         if (rom.empty()) return "Cannot read " + src.string() + ".";
+         std::vector<uint8_t> extracted;
+-        if (const std::string err = cia_extract_rom(rom, extracted, kRomSize, kRomSize); !err.empty()) return err;
++        if (const std::string err = cia_extract_rom(rom, extracted, kRomRegions[0].rom_size, kRomRegions[1].rom_size); !err.empty()) return err;
+         rom.swap(extracted);
+-        if (rom.size() != kRomSize || std::memcmp(&rom[0xC], kGameCode, 4) != 0)
+-            return "This isn't a Four Swords Anniversary Edition (USA) DSiWare dump (game code KQ9E, " +
+-                   std::to_string(kRomSize) + " bytes). Archives (.zip, .7z) need to be extracted first; CIA files are supported.";
++        const Region* region = region_for_code(rom.data(), rom.size());
++        if (!region)
++            return "Use a supported Four Swords Anniversary Edition dump: USA (KQ9E) or Europe (KQ9V). Archives (.zip, .7z) need to be extracted first; CIA files are supported.";
+         const bool was_plain = arm9i_plain(rom);
+         if (was_plain) ntr::vnand::modcrypt_decrypt(rom);  // CTR: the same operation encrypts again
+-        {
+-            std::vector<uint8_t> id = rom;
+-            std::fill(id.begin() + 0x4000, id.begin() + 0x4800, 0);
+-            uint8_t h[20];
+-            ntr::dsi::sha1(id.data(), uint32_t(id.size()), h);
+-            if (hex(h, 20) != kIdentitySha1)
+-                return "This KQ9E dump doesn't match the known good dump (it may be damaged or modified).";
+-        }
++        if (!identity_matches(rom, *region))
++            return "This " + std::string(region->name) + " dump doesn't match the known good dump (it may be damaged or modified).";
+         log(std::string("rom ok") + (was_plain ? " (modcrypt was already removed)" : ""));
+         if (!write_all(dir / "rom.nds", rom.data(), rom.size())) return "Cannot write the ROM copy into " + dir.string() + ".";
+         if (cb.cancel && *cb.cancel) return "cancelled";
+@@ -286,7 +291,7 @@ std::string run(const fs::path& base, const fs::path& rom_source, const Callback
+         fs::create_directories(gen);
+         fs::create_directories(include / "ntr");
+         for (const char* f : kConfigFiles) {
+-            const ui::Asset* a = ui::find_asset(std::string("kq9e/") + f);
++            const ui::Asset* a = ui::find_asset(std::string(region->config_dir) + f);
+             if (!a || !write_all(config / f, a->data, a->size)) return std::string("This program lacks its file ") + f + ".";
+         }
+         const ui::Asset* header = ui::find_asset("recomp.h");
+@@ -328,7 +333,8 @@ std::string run(const fs::path& base, const fs::path& rom_source, const Callback
+         progress(0.99f, "Finishing");
+         std::ostringstream m;
+         m << "# Written by setup. Delete this file to run setup again.\nformat = " << kManifestFormat
+-          << "\ngenerator = " << generator_id() << "\nrom = rom.nds\nmodule = " << kModuleName << "\n";
++          << "\ngenerator = " << generator_id(*region) << "\nregion = " << region->name
++          << "\nrom = rom.nds\nmodule = " << kModuleName << "\n";
+         const std::string text = m.str();
+         if (!write_all(dir / "manifest.ini", text.data(), text.size())) return "Cannot write the manifest.";
+         fs::remove_all(work, ec);

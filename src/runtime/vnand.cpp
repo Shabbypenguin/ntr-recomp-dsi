@@ -63,6 +63,7 @@ struct VNand {
     uint8_t key[16] = {};   // AES key bytes
     uint8_t iv[16] = {};    // big-endian counter base
     bool dirty = false;
+    uint64_t save_gen = 0;
     bool stats_enabled = false;
     Stats stats{};
 };
@@ -156,7 +157,16 @@ void fat_chain(uint32_t c0, uint32_t n) {
     for (uint32_t i = 0; i < n; ++i) fat_set(c0 + i, i + 1 < n ? uint16_t(c0 + i + 1) : 0xFFFF);
 }
 
+bool valid_save_size(uint32_t size) noexcept {
+    // Needs room for BPB (sector 0), both FAT12 copies (sectors 1..2), and at least one more sector;
+    // must be sector-aligned and fit in the 16-bit BPB sector count field (<= 0xFFFF * 512 B).
+    constexpr uint32_t kMinSaveBytes = 4u * kSector;
+    constexpr uint32_t kMaxSaveBytes = 0xFFFFu * kSector;
+    return size >= kMinSaveBytes && size <= kMaxSaveBytes && (size % kSector) == 0;
+}
+
 std::vector<uint8_t> blank_save(uint32_t size) {
+    if (!valid_save_size(size)) return {};
     // Same BPB a retail installer writes (observed on a real NAND), empty root.
     std::vector<uint8_t> s(size, 0);
     static const uint8_t bpb[0x3E] = {
@@ -213,10 +223,12 @@ bool init(const std::vector<uint8_t>& rom, std::vector<uint8_t> save) {
     // Save image: load, or create a formatted blank one.
     g.save.clear();
     if (pub_size) {
+        if (!valid_save_size(pub_size)) return false;
         if (save.size() == pub_size) {
             g.save = std::move(save);
         } else {
             g.save = blank_save(pub_size);
+            if (g.save.empty()) return false;
             g.dirty = true;  // hand the formatted save to the host
             g.stats.blank_save_created = true;
         }
@@ -259,9 +271,13 @@ bool init(const std::vector<uint8_t>& rom, std::vector<uint8_t> save) {
         std::string n(base); n.resize(8, ' '); std::string e(ext); e.resize(3, ' '); return n + e;
     };
     const uint32_t c_title = 2, c_type = 3, c_tid = 4, c_content = 5, c_data = 6, c_shared1 = 7;
-    g.save_c0 = 8; g.save_n = pub_size ? (pub_size + kClusterBytes - 1) / kClusterBytes : 0;
-    g.app_c0 = g.save_c0 + g.save_n; g.app_n = uint32_t((g.app.size() + kClusterBytes - 1) / kClusterBytes);
-    if (g.app_c0 + g.app_n >= kFatSectors * kSector / 2) return false;
+    g.save_c0 = 8;
+    g.save_n = pub_size ? (pub_size + kClusterBytes - 1) / kClusterBytes : 0;
+    const uint64_t app_n64 = (uint64_t(g.app.size()) + kClusterBytes - 1) / kClusterBytes;
+    const uint64_t total_clusters = uint64_t(g.save_c0) + g.save_n + app_n64;
+    if (total_clusters >= kFatSectors * kSector / 2) return false;
+    g.app_c0 = g.save_c0 + g.save_n;
+    g.app_n = uint32_t(app_n64);
     dirent(g.root.data(), name83("TITLE", "").c_str(), 0x10, c_title, 0, 0x08);
     dirent(g.root.data() + 32, name83("SHARED1", "").c_str(), 0x10, c_shared1, 0, 0x08);
     dirent(new_dir(c_title, 0).data() + 64, name83(hi8, "").c_str(), 0x10, c_type, 0, 0x08);
@@ -336,6 +352,7 @@ void write_sector(uint32_t lba, const uint8_t* in) {
             if (o < g.save.size()) {
                 std::memcpy(g.save.data() + o, p, std::min<uint64_t>(kSector, g.save.size() - o));
                 g.dirty = true;
+                ++g.save_gen;
             }
             return;
         }
@@ -448,18 +465,37 @@ void write(uint64_t offset, const uint8_t* in, uint64_t len) {
 }
 
 bool save_dirty() { return g.dirty; }
+uint64_t save_generation() { return g.save_gen; }
 const std::vector<uint8_t>& save_image() { return g.save; }
 void restore_save(const std::vector<uint8_t>& img, bool dirty) {
     g.save = img;
     g.dirty = dirty;
+    ++g.save_gen;  // invalidate any in-flight commit_save() from the abandoned timeline
 }
-std::vector<uint8_t> take_save() {
-    g.dirty = false;
+std::vector<uint8_t> take_save_pending(uint64_t* out_gen) {
+    if (out_gen) *out_gen = g.save_gen;
     if (g.stats_enabled) {
         ++g.stats.save_take_calls;
         g.stats.save_bytes_taken += g.save.size();
     }
     return g.save;
+}
+bool commit_save(uint64_t gen) {
+    if (g.save_gen != gen) return false;
+    g.dirty = false;
+    return true;
+}
+std::vector<uint8_t> take_save() {
+    uint64_t gen = 0;
+    std::vector<uint8_t> img = take_save_pending(&gen);
+    commit_save(gen);
+    return img;
+}
+std::map<uint32_t, std::vector<uint8_t>> save_overlay() {
+    return g.overlay;
+}
+void restore_overlay(const std::map<uint32_t, std::vector<uint8_t>>& overlay) {
+    g.overlay = overlay;
 }
 
 void set_stats_enabled(bool enabled) noexcept { g.stats_enabled = enabled; }

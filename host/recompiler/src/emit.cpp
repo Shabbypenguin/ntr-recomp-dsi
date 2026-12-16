@@ -907,10 +907,22 @@ EmitStats emit_c(const Program& program, const Analysis& analysis, const std::fi
         t << "\n/* ---- the interface to the host ---- */\nNtrHostApi ntr_host;\n";
         for (const std::string& hk : hook_names) t << "void (*ntr_hook_" << hk << ")(NtrCpu* c);\n";
         for (const std::string& hk : instead_hook_names) t << "int (*ntr_hook_" << hk << ")(NtrCpu* c);\n";
+        auto c_escape_truncated = [](const std::string& s, size_t max_chars) {
+            std::string out;
+            out.reserve(max_chars + 2);
+            for (size_t i = 0; i < s.size() && out.size() < max_chars; i++) {
+                const unsigned char ch = static_cast<unsigned char>(s[i]);
+                if (ch >= 0x20 && ch < 0x7F && ch != '"' && ch != '\\') out.push_back(char(ch));
+                else out.push_back('_');
+            }
+            return out;
+        };
         t << "\n#ifdef _WIN32\n#define NTR_GAME_EXPORT __declspec(dllexport)\n#else\n"
              "#define NTR_GAME_EXPORT __attribute__((visibility(\"default\")))\n#endif\n\n"
              "static const NtrGameInfo ntr_game_info = {NTR_ABI_VERSION, ntr_recomp_functions, "
-          << order.size() << ", ntr_recomp_overlays, " << ovs.size() << "};\n\n"
+          << order.size() << ", ntr_recomp_overlays, " << ovs.size() << ", \""
+          << c_escape_truncated(options.rom_sha1, 40) << "\", \""
+          << c_escape_truncated(options.config_id, 63) << "\"};\n\n"
           << "#define NTR_COPY_SERVICE(ret, name, args) ntr_host.name = api->name;\n\n"
           << "NTR_GAME_EXPORT const NtrGameInfo* ntr_game_load(const NtrHostApi* api) {\n"
              "    if (!api || api->abi != NTR_ABI_VERSION || api->size != sizeof(NtrHostApi) || !api->find_hook) return 0;\n"

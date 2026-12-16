@@ -68,6 +68,13 @@ public:
     void save(Saved& s) const;
     void load(const Saved& s);
 
+    // Main-RAM page dirty tracking (4 KiB pages). Track only; does not change copies.
+    std::array<uint8_t, 512> mainram_dirty{};
+    void mainram_mark_dirty(u32 addr);
+    bool mainram_page_dirty(u32 page) const;
+    void mainram_restore_fast_path(u32 addr);
+    void mainram_invalidate_fast_path();
+
     NtrCpu cpu{};
 
     static constexpr u32 kFiberToken7Base = 0xEF000000u;  // (the ARM9's are 0xEE000000 + 4n)
