@@ -4,7 +4,7 @@
 #include <array>
 #include <limits>
 
-namespace kq9e {
+namespace ntr::dsiware {
 namespace {
 constexpr size_t kHeaderSize = 0x2020;
 
@@ -105,4 +105,4 @@ std::string cia_extract_rom(const std::vector<uint8_t>& f, std::vector<uint8_t>&
     }
     return "This CIA is damaged.";
 }
-} // namespace kq9e
+} // namespace ntr::dsiware

@@ -38,7 +38,7 @@ int main(int argc, char** argv) {
     if (argc == 2) {
         std::ifstream in(argv[1], std::ios::binary);
         const std::vector<uint8_t> file{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-        const std::string err = kq9e::cia_extract_rom(file, out, 14496768, 14496768);
+        const std::string err = ntr::dsiware::cia_extract_rom(file, out, 14496768, 14496768);
         if (!err.empty()) { std::fprintf(stderr, "%s\n", err.c_str()); return 1; }
         auto raw = ntr::sha1(out);
         auto normalized = out;
@@ -50,20 +50,20 @@ int main(int argc, char** argv) {
         return 0;
     }
     auto good=fixture();
-    const auto good_err=kq9e::cia_extract_rom(good,out,3,3);
+    const auto good_err=ntr::dsiware::cia_extract_rom(good,out,3,3);
     if(!good_err.empty()) std::fprintf(stderr,"%s\n",good_err.c_str());
     assert(good_err.empty());
     assert((out==std::vector<uint8_t>{'a','b','c'}));
     auto damaged=good; damaged[damaged.size()-64]^=1;
-    assert(kq9e::cia_extract_rom(damaged,out,3,3)=="This CIA is damaged.");
+    assert(ntr::dsiware::cia_extract_rom(damaged,out,3,3)=="This CIA is damaged.");
     auto encrypted=fixture(true);
-    assert(kq9e::cia_extract_rom(encrypted,out,3,3).find("content is encrypted")!=std::string::npos);
+    assert(ntr::dsiware::cia_extract_rom(encrypted,out,3,3).find("content is encrypted")!=std::string::npos);
     auto truncated=good; truncated.pop_back();
-    assert(!kq9e::cia_extract_rom(truncated,out,3,3).empty());
+    assert(!ntr::dsiware::cia_extract_rom(truncated,out,3,3).empty());
     auto oversized=good; put32(oversized,8,0xffffffff);
-    assert(!kq9e::cia_extract_rom(oversized,out,3,3).empty());
+    assert(!ntr::dsiware::cia_extract_rom(oversized,out,3,3).empty());
     auto overflow=good; put64(overflow,24,UINT64_MAX);
-    assert(!kq9e::cia_extract_rom(overflow,out,3,3).empty());
+    assert(!ntr::dsiware::cia_extract_rom(overflow,out,3,3).empty());
     auto plain=std::vector<uint8_t>{1,2,3};
-    assert(kq9e::cia_extract_rom(plain,out,3,3).empty() && out==plain);
+    assert(ntr::dsiware::cia_extract_rom(plain,out,3,3).empty() && out==plain);
 }
