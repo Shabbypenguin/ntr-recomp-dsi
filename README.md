@@ -64,8 +64,10 @@ the compare-then-take-over method used for each piece of hardware, and the traps
   startup and fall back to the interpreter if it isn't the one they were written for.
 - **A NitroSDK boot fix for the ARM9.** At startup the SDK copies short handshake stubs into ITCM, which the
   autoloader later overwrites with different code at the same addresses. They are handled natively with
-  return-address guards, so they can't be mistaken for, or recompiled as, the final ITCM code. This applies to any
-  NitroSDK game, DS or DSi.
+  return-address guards, so they can't be mistaken for, or recompiled as, the final ITCM code. The technique should
+  carry to other NitroSDK games; **the code does not**: patch 0011 matches only Four Swords' return addresses
+  (`0x02004888`, `0x020048BC`, `0x020048F0`), and one of its stubs is DSi-only (`SCFG_SetARM9Clock`). Another game
+  needs its own addresses, or relies on the interpreter fallback.
 - **Measuring tools.** `NTR_INTERP_CENSUS` counts interpreted instructions per entry point on both CPUs, and the
   interpreter fallback is loud by default, so nothing falls back silently.
 - **DSiWare from a 3DS.** Setup accepts an unencrypted `.cia` (how DSiWare is often dumped from a 3DS) as well as
@@ -100,7 +102,8 @@ ARM7i code:
 - **Runtime (`arm7core.cpp`):** the ARM7's own memory map, including the DSi's shared work RAM as the ARM7 sees it;
   its threads on host fibers; BIOS calls and interrupt entry handled natively; and a hand-off between interpreted and
   recompiled code for anything not yet covered.
-- **Seeds:** `tools/arm7_seeds.py` finds the ARM7 functions to recompile from the ROM.
+- **Seeds:** `tools/arm7_seeds.py` finds the ARM7 functions to recompile from the ROM. It reads DSi (TWL) ROMs
+  only: it steps through the autoload list 16 bytes at a time, and a plain DS ROM uses 12-byte entries.
 
 In Four Swords, over a 9,000-frame route, interpreted ARM7 instructions fell from 9,414,597 to 327: everything left
 is the power-on trampoline, with no game code and no BIOS calls. The big remainder had been FreeBIOS, not missing

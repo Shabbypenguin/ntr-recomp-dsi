@@ -45,13 +45,19 @@ Follow `docs/ARM7.md`. In short:
    and then desyncs much later, so measure the cost against the BIOS you load.
 6. **ARM9 boot stubs:** if the census shows ARM9 code at `0x01FF8000` during boot, it is NitroSDK's temporary
    ITCM handshake code, overwritten later by the real ITCM image. Handle it as patch 0011 does; never seed those
-   addresses from the final image. `docs/ITCM_FALLBACK.md` has the details.
+   addresses from the final image. The addresses patch 0011 matches are Four Swords' own; find your game's.
+   `docs/ITCM_FALLBACK.md` has the details.
 
 **Check it** the way Four Swords was checked: frame hashes and screenshots against `NTR_ARM7=interp`, an audio
 comparison, a savestate round trip (`NTR_STATE_TEST`), and a netplay session with rollback.
 
 Patches 0013-0015 add the census and make interpreter fallbacks loud by default (`NTR_INTERP_QUIET` silences
 them). `docs/RECOMP_FORKING.md` covers the whole approach in more depth.
+
+Patches 0022-0031 bring the engine up to FSAE-Recomp `8fa6515`: bounds and hardening fixes, scheduler speed,
+dirty-page rollback (with `NTR_RB_VERIFY=1` to check it), `ntr::on_interpreted`, and a fix for dirty pages written
+through a main RAM mirror. Apply them in order, after 0021. The native SPU mixer is not part of this kit, so
+FSAE-Recomp's PCM8/PCM16/noise support for it (`5f55237`) is not here.
 
 ## 4. Mods on DSi ROMs
 
