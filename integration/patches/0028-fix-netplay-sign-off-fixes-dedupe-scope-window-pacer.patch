@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shabbypenguin <Shabbypenguin@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 11:22:57 -0500
+Subject: [PATCH] fix(netplay): sign-off fixes (dedupe scope/window, pacer
+ steady bound, shutdown join, gated state log, outer holds)
+
+---
+ runtime/src/runtime.cpp | 3 +--
+ 1 file changed, 1 insertion(+), 2 deletions(-)
+
+diff --git a/runtime/src/runtime.cpp b/runtime/src/runtime.cpp
+index 8cb5088b8bbe8048395e46593006b70cb73764a7..848550b3399fa3b16b0f7e69a6060e26b8dc6403 100644
+--- a/runtime/src/runtime.cpp
++++ b/runtime/src/runtime.cpp
+@@ -2726,8 +2726,7 @@ void RuntimeImpl::do_load(const State& s) {
+     state_restored_ = true;
+     // Load instrumentation: total load time plus how many of the 4 KB Main RAM pages
+     // actually had to be copied back (identical pages are skipped).
+-    log("state: load %.2f ms, pages copied %d/%d\n", ms_since(t0), (int)load_pages_copied, (int)load_pages_total);
+-    if (trace) log("state load: %.2f ms\n", ms_since(t0));
++    if (trace) log("state load: %.2f ms, pages copied %d/%d\n", ms_since(t0), (int)load_pages_copied, (int)load_pages_total);
+ }
+ 
+ int RuntimeImpl::run() {
