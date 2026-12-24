@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shabbypenguin <Shabbypenguin@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 15:46:48 -0500
+Subject: [PATCH] Performance 4: scan only armed scheduler slots, bounding
+ loaded masks
+
+---
+ runtime/src/sched.cpp        | 13 ++++++-------
+ runtime/tests/test_sched.cpp |  4 ++++
+ 2 files changed, 10 insertions(+), 7 deletions(-)
+
+diff --git a/runtime/src/sched.cpp b/runtime/src/sched.cpp
+index b1bdbf6537e3bc9d116ebcd7432fada6a8019db8..0616807ee608ab3a462de62941ebc41975cb81a9 100644
+--- a/runtime/src/sched.cpp
++++ b/runtime/src/sched.cpp
+@@ -1,5 +1,7 @@
+ #include "sched.hpp"
+ 
++#include <bit>
++
+ namespace ntr {
+ 
+ void Sched::reset() {
+@@ -68,13 +70,10 @@ void Sched::cancel(uint32_t id) {
+ uint64_t Sched::next_target(uint64_t sys_timestamp) const {
+     uint64_t min_event = UINT64_MAX;
+ 
+-    uint32_t mask = mask_;
+-    for (uint32_t i = 0; i < kMaxEvents; i++) {
+-        if (!mask) break;
+-        if (mask & 0x1) {
+-            if (slots_[i].timestamp < min_event) min_event = slots_[i].timestamp;
+-        }
+-        mask >>= 1;
++    // A restored mask may contain bits beyond the supported event slots.
++    for (uint32_t mask = mask_ & ((1u << kMaxEvents) - 1); mask; mask &= mask - 1) {
++        const auto i = std::countr_zero(mask);
++        if (slots_[i].timestamp < min_event) min_event = slots_[i].timestamp;
+     }
+ 
+     // (g) run at most kMaxIterationCycles, unless an event falls due within the margin beyond it.
+diff --git a/runtime/tests/test_sched.cpp b/runtime/tests/test_sched.cpp
+index 539f1dd200026056e06968fce142b662fe064ea8..2bdf2b235f225efc3a709debc614c27024256e35 100644
+--- a/runtime/tests/test_sched.cpp
++++ b/runtime/tests/test_sched.cpp
+@@ -281,6 +281,10 @@ void test_h_savestate_roundtrip() {
+     CHECK(t.param(2) == 0xABCD);
+     CHECK(t.mask() == mask);
+     CHECK(t.has_body(2, 2));  // the restored FuncID selects a body that load() did not touch
++    CHECK(t.next_target(1200) == 1234);
++    t.load(deadlines, funcids, params, mask | (1u << 31));
++    CHECK(t.next_target(1200) == 1234);
++    t.load(deadlines, funcids, params, mask);
+ 
+     // And the loaded state dispatches: the body survived.
+     log.clear();
