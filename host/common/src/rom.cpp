@@ -103,31 +103,47 @@ void Rom::parse() {
         overlays9_.push_back(e);
     }
 
-    if (header_.fnt_size) parse_fnt(0xF000, "", 0);
+    if (header_.fnt_size) {
+        if (uint64_t(header_.fnt_offset) + header_.fnt_size > data_.size()) {
+            throw RomError("NitroFS: FNT outside ROM");
+        }
+        parse_fnt(0xF000, "", 0);
+    }
 }
 
 void Rom::parse_fnt(uint32_t dir_id, const std::string& prefix, int depth) {
     if (depth > 32) throw RomError("NitroFS: directory nesting too deep");
-    uint32_t base = header_.fnt_offset + (dir_id & 0xFFF) * 8;
-    uint32_t pos = header_.fnt_offset + u32(base);
+    const uint64_t fnt_end64 = uint64_t(header_.fnt_offset) + header_.fnt_size;
+    const uint64_t base64 = uint64_t(header_.fnt_offset) + uint64_t(dir_id & 0xFFFu) * 8u;
+    if (base64 + 8 > fnt_end64) throw RomError("NitroFS: FNT directory entry outside table");
+    const uint32_t base = uint32_t(base64);
+    const uint64_t pos64 = uint64_t(header_.fnt_offset) + u32(base);
+    if (pos64 < header_.fnt_offset || pos64 > fnt_end64) throw RomError("NitroFS: FNT offset out of range");
+    uint32_t pos = uint32_t(pos64);
     uint16_t file_id = u16(base + 4);
-    const uint32_t fnt_end = header_.fnt_offset + header_.fnt_size;
+    const uint32_t fnt_end = uint32_t(fnt_end64);
+    bool file_id_wrapped = false;
 
     while (pos < fnt_end) {
         uint8_t type = data_[pos++];
         if (type == 0) break;
         uint32_t len = type & 0x7F;
+        if (pos + len > fnt_end) throw RomError("NitroFS: FNT entry past table");
         std::string name(reinterpret_cast<const char*>(slice(pos, len).data()), len);
         pos += len;
         if (type & 0x80) {
+            if (pos + 2 > fnt_end) throw RomError("NitroFS: FNT subdir entry past table");
             uint16_t sub = u16(pos);
             pos += 2;
             parse_fnt(sub, prefix + name + "/", depth + 1);
         } else {
-            uint32_t start = u32(header_.fat_offset + file_id * 8);
-            uint32_t end = u32(header_.fat_offset + file_id * 8 + 4);
+            if (file_id_wrapped || file_id >= fat_count()) throw RomError("NitroFS: FAT id out of range");
+            uint32_t start = u32(header_.fat_offset + uint32_t(file_id) * 8);
+            uint32_t end = u32(header_.fat_offset + uint32_t(file_id) * 8 + 4);
+            if (end < start) throw RomError("NitroFS: FAT entry has negative size");
             files_.push_back({prefix + name, file_id, start, end - start});
-            file_id++;
+            if (file_id == 0xFFFFu) file_id_wrapped = true;
+            else file_id++;
         }
     }
 }
@@ -196,13 +212,17 @@ Arm9Image Rom::load_static(uint32_t rom_offset, uint32_t size, uint32_t ram_addr
     auto in_image = [&](uint32_t addr, uint32_t size) {
         return addr >= img.ram_addr && uint64_t(addr - img.ram_addr) + size <= img.static_image.size();
     };
-    if (!in_image(p.autoload_list, p.autoload_list_end - p.autoload_list))
-        throw RomError(std::string(what) + " autoload list outside image");
-
     // TWL SDK (DSi-enhanced/exclusive titles, header unit code bit 1) lists autoloads as 16-byte entries
     // {run address, size, static initialiser list, bss size}; NitroSDK as 12-byte {run address, size, bss size}.
     const bool twl = (slice(0x12, 1)[0] & 0x02) != 0;
     const uint32_t entry_size = twl ? 16 : 12;
+    if (p.autoload_list_end < p.autoload_list ||
+        !in_image(p.autoload_list, p.autoload_list_end - p.autoload_list) ||
+        (p.autoload_list_end - p.autoload_list) % entry_size != 0 ||
+        !in_image(p.autoload_start, 0)) {
+        throw RomError(std::string(what) + " autoload list outside image");
+    }
+
     uint32_t data_addr = p.autoload_start;
     for (uint32_t e = p.autoload_list; e < p.autoload_list_end; e += entry_size) {
         uint32_t off = e - img.ram_addr;
@@ -234,10 +254,6 @@ Overlay Rom::load_overlay9(uint32_t index) const {
     if (ov.data.size() < ov.entry.ram_size) throw RomError("overlay smaller than its declared size");
     ov.data.resize(ov.entry.ram_size);
     return ov;
-}
-
-std::span<const uint8_t> Rom::arm7_binary() const {
-    return slice(header_.arm7_rom_offset, header_.arm7_size);
 }
 
 }  // namespace ntr

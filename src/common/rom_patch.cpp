@@ -47,8 +47,8 @@ std::string normalize_nitro_path(std::string s) {
 bool find_twl_hmac_key(const std::vector<uint8_t>& rom, uint32_t arm9_off, uint32_t arm9_sz, uint32_t ntr_off,
                        uint32_t sec_off, uint32_t sec_unit, uint32_t blk_off, uint32_t blk_sz,
                        std::array<uint8_t, 64>& key_out) {
-    if (blk_off + blk_sz > rom.size() || sec_off + 20 > rom.size() || ntr_off + sec_unit > rom.size() ||
-        rom.size() < 0x33C) {
+    if (uint64_t(blk_off) + blk_sz > rom.size() || uint64_t(sec_off) + 20 > rom.size() ||
+        uint64_t(ntr_off) + sec_unit > rom.size() || rom.size() < 0x33C) {
         return false;
     }
 
@@ -78,7 +78,7 @@ bool find_twl_hmac_key(const std::vector<uint8_t>& rom, uint32_t arm9_off, uint3
     }
 
     const size_t scan_start = std::min<size_t>(arm9_off, rom.size());
-    const size_t scan_end = std::min<size_t>(size_t(arm9_off) + arm9_sz, rom.size());
+    const size_t scan_end = std::min<size_t>(size_t(std::min<uint64_t>(uint64_t(arm9_off) + arm9_sz, rom.size())), rom.size());
     for (size_t off = scan_start; off + 64 <= scan_end; off += 4) {
         if (test_offset(off)) return true;
     }
@@ -156,7 +156,8 @@ bool patch_nitrofs(std::vector<uint8_t>& rom, const std::vector<NitroOverride>& 
     const uint32_t blk_cnt = is_twl ? rd32(rom, 0x204) : 0;
 
     const bool has_twl_digests = is_twl && ntr_sz != 0 && sec_sz != 0 && blk_sz != 0 && sec_unit >= 0x200 &&
-                                 blk_cnt != 0 && (size_t(ntr_off) + ntr_sz <= rom.size());
+                                 (sec_unit & (sec_unit - 1)) == 0 && blk_cnt != 0 &&
+                                 (uint64_t(ntr_off) + ntr_sz <= rom.size());
 
     std::array<uint8_t, 64> hmac_key{};
     if (has_twl_digests) {
@@ -167,7 +168,9 @@ bool patch_nitrofs(std::vector<uint8_t>& rom, const std::vector<NitroOverride>& 
         }
     }
 
-    uint32_t append_cursor = has_twl_digests ? (ntr_off + ntr_sz) : align_up(hdr.rom_used_size, 0x200);
+    uint32_t append_cursor = has_twl_digests
+                                 ? (ntr_off + ntr_sz)
+                                 : align_up(std::max<uint32_t>(hdr.rom_used_size, 0x4000u), 0x200);
     if (append_cursor > rom.size()) append_cursor = align_up(uint32_t(rom.size()), 0x200);
 
     bool grew = false;
@@ -220,18 +223,33 @@ bool patch_nitrofs(std::vector<uint8_t>& rom, const std::vector<NitroOverride>& 
         }
 
         if (has_twl_digests) {
-            const uint32_t new_ntr_end = align_up(write_cursor, sec_unit);
+            const uint64_t new_ntr_end64 = (uint64_t(write_cursor) + sec_unit - 1) & ~uint64_t(sec_unit - 1);
+            if (new_ntr_end64 < ntr_off || new_ntr_end64 > UINT32_MAX) {
+                res.error = "TWL NTR region size overflow";
+                return false;
+            }
+            const uint32_t new_ntr_end = uint32_t(new_ntr_end64);
             const uint32_t new_ntr_sz = new_ntr_end - ntr_off;
             const uint32_t n_ntr_sec = new_ntr_sz / sec_unit;
-            const uint32_t n_twl_sec = align_up(twl_sz, sec_unit) / sec_unit;
-            const uint32_t n_sec = align_up(n_ntr_sec + n_twl_sec, blk_cnt);
-            const uint32_t n_blk = n_sec / blk_cnt;
+            const uint64_t n_twl_sec64 = ((uint64_t(twl_sz) + sec_unit - 1) & ~uint64_t(sec_unit - 1)) / sec_unit;
+            const uint64_t n_sec_sum = uint64_t(n_ntr_sec) + n_twl_sec64;
+            const uint64_t n_sec64 = ((n_sec_sum + blk_cnt - 1) / blk_cnt) * blk_cnt;
+            const uint64_t n_blk64 = n_sec64 / blk_cnt;
+            const uint64_t new_sec_sz64 = n_sec64 * 20u;
+            const uint64_t new_blk_off64 = (new_ntr_end64 + new_sec_sz64 + 0xFFu) & ~uint64_t(0xFFu);
+            const uint64_t new_blk_sz64 = n_blk64 * 20u;
+            const uint64_t new_twl_off64 = (new_blk_off64 + new_blk_sz64 + sec_unit - 1) & ~uint64_t(sec_unit - 1);
+            const uint64_t new_total64 = new_twl_off64 + twl_sz;
+            if (new_total64 > UINT32_MAX) {
+                res.error = "TWL ROM size overflow";
+                return false;
+            }
             const uint32_t new_sec_off = new_ntr_end;
-            const uint32_t new_sec_sz = n_sec * 20u;
-            const uint32_t new_blk_off = align_up(new_sec_off + new_sec_sz, 0x100);
-            const uint32_t new_blk_sz = n_blk * 20u;
-            const uint32_t new_twl_off = align_up(new_blk_off + new_blk_sz, sec_unit);
-            const uint32_t new_total = new_twl_off + twl_sz;
+            const uint32_t new_sec_sz = uint32_t(new_sec_sz64);
+            const uint32_t new_blk_off = uint32_t(new_blk_off64);
+            const uint32_t new_blk_sz = uint32_t(new_blk_sz64);
+            const uint32_t new_twl_off = uint32_t(new_twl_off64);
+            const uint32_t new_total = uint32_t(new_total64);
 
             rom.resize(new_total, 0);
             if (new_ntr_end > append_cursor) {
@@ -277,11 +295,23 @@ bool patch_nitrofs(std::vector<uint8_t>& rom, const std::vector<NitroOverride>& 
         const uint32_t cur_blk_off = rd32(rom, 0x1F8);
         const uint32_t cur_blk_sz = rd32(rom, 0x1FC);
 
+        const uint32_t n_ntr_sec = cur_ntr_sz / sec_unit;
+        const uint64_t n_twl_sec64 = ((uint64_t(cur_twl_sz) + sec_unit - 1) & ~uint64_t(sec_unit - 1)) / sec_unit;
+        const uint32_t n_blk = cur_blk_sz / 20u;
+        if (uint64_t(cur_sec_off) + cur_sec_sz > rom.size() ||
+            uint64_t(cur_blk_off) + cur_blk_sz > rom.size() ||
+            uint64_t(cur_ntr_off) + uint64_t(n_ntr_sec) * sec_unit > rom.size() ||
+            cur_twl_off > rom.size() ||
+            (n_twl_sec64 > 0 && cur_twl_off + (n_twl_sec64 - 1) * sec_unit >= rom.size()) ||
+            (uint64_t(n_ntr_sec) + n_twl_sec64) * 20u > cur_sec_sz ||
+            uint64_t(n_blk) * blk_cnt * 20u > cur_sec_sz) {
+            res.error = "TWL digest region out of bounds";
+            return false;
+        }
+        const uint32_t n_twl_sec = uint32_t(n_twl_sec64);
+
         std::memset(rom.data() + cur_sec_off, 0, cur_sec_sz);
         std::memset(rom.data() + cur_blk_off, 0, cur_blk_sz);
-
-        const uint32_t n_ntr_sec = cur_ntr_sz / sec_unit;
-        const uint32_t n_twl_sec = align_up(cur_twl_sz, sec_unit) / sec_unit;
         const std::span<const uint8_t> key_span(hmac_key.data(), hmac_key.size());
 
         for (uint32_t i = 0; i < n_ntr_sec; i++) {
@@ -303,7 +333,6 @@ bool patch_nitrofs(std::vector<uint8_t>& rom, const std::vector<NitroOverride>& 
             std::memcpy(rom.data() + cur_sec_off + (n_ntr_sec + i) * 20u, d.data(), 20);
         }
 
-        const uint32_t n_blk = cur_blk_sz / 20u;
         for (uint32_t b = 0; b < n_blk; b++) {
             const uint32_t so = cur_sec_off + b * blk_cnt * 20u;
             const Sha1Digest d = hmac_sha1(key_span, std::span<const uint8_t>(rom.data() + so, blk_cnt * 20u));

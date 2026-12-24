@@ -31,10 +31,11 @@ std::string to_hex(std::span<const uint8_t> bytes);
 
 // Nintendo "backwards LZ" used for the ARM9 static module and (optionally) overlays.
 // `in` is the complete compressed region; the footer is at its end.
-std::vector<uint8_t> blz_decompress(std::span<const uint8_t> in);
+inline constexpr size_t kLz11DefaultMaxOutput = 64u * 1024u * 1024u;  // 64 MiB safety cap
+std::vector<uint8_t> blz_decompress(std::span<const uint8_t> in,
+                                    size_t max_output = kLz11DefaultMaxOutput);
 // [MODS] BLZ compression and LZ11 codecs for Stage C archive repacking.
 std::vector<uint8_t> blz_compress(std::span<const uint8_t> raw);
-inline constexpr size_t kLz11DefaultMaxOutput = 64u * 1024u * 1024u;  // 64 MiB safety cap
 std::vector<uint8_t> lz11_decompress(std::span<const uint8_t> in,
                                      size_t max_output = kLz11DefaultMaxOutput);
 std::vector<uint8_t> lz11_compress(std::span<const uint8_t> raw);
@@ -129,7 +130,6 @@ public:
     Arm9Image load_arm9() const;
     Arm9Image load_arm7() const;  // same layout (module params, autoloads)
     Overlay load_overlay9(uint32_t index) const;
-    std::span<const uint8_t> arm7_binary() const;
 
 private:
     Arm9Image load_static(uint32_t rom_offset, uint32_t size, uint32_t ram_addr, uint32_t entry, const char* what) const;
