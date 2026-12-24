@@ -71,8 +71,8 @@ the compare-then-take-over method used for each piece of hardware, and the traps
 - **Measuring tools.** `NTR_INTERP_CENSUS` counts interpreted instructions per entry point on both CPUs, and the
   interpreter fallback is loud by default, so nothing falls back silently.
 - **DSiWare from a 3DS.** Setup accepts an unencrypted `.cia` (how DSiWare is often dumped from a 3DS) as well as
-  a plain `.nds` image, and pulls the game out of it (`src/common/cia.*`).
-- **Porting to another region.** `tools/make_eu_config.py` derives the European release's recompiler config from
+  a plain `.nds` image, and pulls the game out of it (`dsi/dsiware/cia.*`).
+- **Porting to another region.** `games/fsae/tools/make_eu_config.py` derives the European release's recompiler config from
   the USA one and both dumps (addresses only, never ROM bytes), and `docs/REGION_PORT_KQ9E_EU.md` records how the
   two releases differ. The pattern carries to other titles with near-identical regional builds.
 - **A DSi AES model.** A native AES-CTR implementation of the DSi's crypto engine, checked against melonDS's
@@ -102,7 +102,7 @@ ARM7i code:
 - **Runtime (`arm7core.cpp`):** the ARM7's own memory map, including the DSi's shared work RAM as the ARM7 sees it;
   its threads on host fibers; BIOS calls and interrupt entry handled natively; and a hand-off between interpreted and
   recompiled code for anything not yet covered.
-- **Seeds:** `tools/arm7_seeds.py` finds the ARM7 functions to recompile from the ROM. It reads DSi (TWL) ROMs
+- **Seeds:** `dsi/tools/arm7_seeds.py` finds the ARM7 functions to recompile from the ROM. It reads DSi (TWL) ROMs
   only: it steps through the autoload list 16 bytes at a time, and a plain DS ROM uses 12-byte entries.
 
 In Four Swords, over a 9,000-frame route, interpreted ARM7 instructions fell from 9,414,597 to 327: everything left
@@ -131,39 +131,24 @@ second DSi game using it would be the real test.
 
 | Path | What it is |
 |---|---|
-| `src/runtime/vnand.*`, `third_party_aes/` | The virtual DSi NAND (with tiny-AES-c) |
-| `src/runtime/dsiware_boot.*` | DSiWare launch state after melonDS's direct boot |
-| `src/runtime/dsi_swi.*` | DSi BIOS functions FreeBIOS lacks (RSA, SHA-1, pitch table) |
-| `src/runtime/arm7core.*`, `arm7_state.hpp` | The recompiled ARM7's runtime, including the native BIOS calls and their self-check |
-| `src/runtime/interp_census.*` | The interpreter census (`NTR_INTERP_CENSUS`) |
-| `src/runtime/dsi_aes.*`, `aes_shadow.*` | The native DSi AES-CTR model and its comparator against melonDS |
-| `src/common/rom_patch.*`, `sha1.cpp` | File-system patching with DSi re-signing |
-| `src/common/cia.*` | Extracts the game from an unencrypted `.cia` |
-| `host/common/`, `host/recompiler/`, `host/runtime/` | Upstream ntr-recomp files changed for DSi and the ARM7, with their full history |
-| `integration/patches/` | Changes to the host runtime, hooks and build, one patch per original commit |
-| `examples/kq9e/` | Four Swords' ARM7 seed list, hook list and hook glue |
-| `tools/arm7_seeds.py` | Generates ARM7 function seeds from a ROM |
-| `tools/make_eu_config.py`, `docs/REGION_PORT_KQ9E_EU.md` | Deriving a second region's config; how Four Swords' USA and European builds differ |
-| `tools/rominfo/` | ROM identity and file-system extraction tool |
-| `tools/dsd_prep.py`, `patches/dsd-twl.diff` | Research tooling: makes a DSi ROM readable by ds-decomp |
-| `patches/melonDS-dsi.diff` | Debug patch for melonDS used during bring-up |
-| `tests/` | AES and ROM layout tests |
+| `ds/` | The DS base: ROM parsing and patching, the recompiler, the shared runtime files, `rominfo` |
+| `dsi/` | Extends `ds`: ARM9i/ARM7i modules, modcrypt, DSi BIOS calls, AES, the recompiled ARM7 |
+| `dsi/dsiware/` | What only DSiWare needs: virtual NAND (with tiny-AES-c), launch state, `.cia` reader |
+| `games/fsae/` | Four Swords' seed list, hook list, known dumps and region tool |
+| `integration/patches/` | Changes to the host runtime, hooks and build, in order |
+| `tools/check_layers.py` | Fails on a dependency from a general layer to a specific one |
+| `docs/LAYERS.md` | What goes where, and how to move something to a more general layer |
 | `docs/RECOMP_FORKING.md` | The guide for starting another recomp from this work |
 | `docs/ARM7.md`, `docs/INTEGRATION.md` | The ARM7 recompile; how to wire all of this into a game |
 | `docs/ITCM_FALLBACK.md`, `docs/INTERP_ATTRIBUTION.md` | The ARM9 boot-stub finding; what the interpreter counters mean |
 | `docs/CART_BOOT.md`, `docs/STORAGE.md` | What DSiWare boot needs from the cart slot; measured SD/MMC, NAND and AES use |
 
-**Paths in the older docs.** The docs carried over from Four Swords Recomp (all of `docs/` except `INTEGRATION.md`) use its paths:
+The recompiler, `rominfo` and the ROM-free tests build here (`docs/LAYERS.md`, "Building"); the runtime files build
+inside a host game. The native SPU mixer is not part of the kit.
 
-| Path in the docs | Path here |
-|---|---|
-| `runtime/src/arm7core.cpp`, `vnand.cpp`, `dsi_swi.cpp`, `dsiware_boot.cpp`, `interp_census.cpp`, `dsi_aes.cpp` | `src/runtime/` |
-| `docs/research/ARM7.md`, `CART_BOOT.md`, `STORAGE.md` and the other research notes | `docs/` |
-| `kq9e/cia.cpp`, `docs/research/kq9e-eu-port.md` | `src/common/cia.cpp`, `docs/REGION_PORT_KQ9E_EU.md` |
-| `common/src/rom.cpp`, `recompiler/src/...`, `runtime/src/swi.cpp`, `melon_platform.cpp` | `host/...` (same path below `host/`) |
-| `kq9e/config/arm7.txt`, `hooks.txt`, `kq9e/kq9e_hooks.cpp` | `examples/kq9e/...` |
-| `kq9e/tools/arm7_seeds.py` | `tools/arm7_seeds.py` |
-| `runtime/src/runtime.cpp`, `kq9e/setup.cpp`, CMake files | not copied; their changes are in `integration/patches/` |
+**Paths in the older docs.** The docs carried over from Four Swords Recomp (all of `docs/` except `INTEGRATION.md`
+and `LAYERS.md`) use its paths. `integration/README.md` maps the kit's folders to them; research notes it files
+under `docs/research/` are in `docs/` here, and `docs/research/kq9e-eu-port.md` is `docs/REGION_PORT_KQ9E_EU.md`.
 
 ## Where things came from (history)
 
@@ -171,7 +156,7 @@ second DSi game using it would be the real test.
 line naming the repository and commit it came from.
 
 - **Root commit (2026-10-17, JonathanDC64).** The upstream files this kit changes, exactly as FFCCEOT-Recomp had
-  them, so every later diff under `host/` is a DSi or ARM7 change.
+  them, so every later diff under `host/` (now `ds/`) is a DSi or ARM7 change.
 - **2026-12-04 (Claude chat sessions).** DSi mode, the DSi ROM layout and ARM9i module (`bc457c9`), then the
   virtual NAND and DSiWare boot (`9213ef6`), on to gameplay.
 - **2026-12-05 to 12-06 (Claude chat sessions).** The ARM7 recompile: plan and module layout, the recompiler
@@ -211,7 +196,7 @@ Read `docs/INTEGRATION.md`. In short:
 
 **Do players need a DSi, a BIOS dump or a NAND dump?** No. Only their own copy of the game.
 
-**Does this include any game code or data?** No. `examples/kq9e/` holds only addresses.
+**Does this include any game code or data?** No. `games/fsae/` holds only addresses and dump hashes.
 
 **Does the ARM7 recompile help plain DS games?** Yes, the ARM7 work applies to them as well. The DSi-specific parts
 are the ARM7i modules and the shared work-RAM mapping.
@@ -224,7 +209,7 @@ replace.
 - Engine base: [FFCCEOT-Recomp](https://github.com/JonathanDC64/FFCCEOT-Recomp) by JonathanDC64 (GPL-3.0).
 - Hardware model and FreeBIOS in the host build: [melonDS](https://github.com/melonDS-emu/melonDS) (GPL-3.0). Not
   included here, and this repository is not part of melonDS.
-- `src/runtime/third_party_aes/`: tiny-AES-c, public domain (Unlicense).
+- `dsi/dsiware/third_party_aes/`: tiny-AES-c, public domain (Unlicense).
 - Written with AI agents (see the note at the top); directed and tested by the project owner.
 
 Released under the **GNU General Public License v3.0 or later** (`LICENSE`). See `NOTICE.md` for details. No game
