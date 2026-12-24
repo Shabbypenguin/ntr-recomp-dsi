@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shabbypenguin <Shabbypenguin@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 22:10:40 -0500
+Subject: [PATCH] rollback: fold main RAM mirror dirty bits before save and
+ restore
+
+---
+ runtime/src/runtime.cpp | 5 +++++
+ tests/CMakeLists.txt    | 5 +++++
+ 2 files changed, 10 insertions(+)
+
+diff --git a/runtime/src/runtime.cpp b/runtime/src/runtime.cpp
+index 24345f25452710e2aeb0b47d182cc7fa85192837..7cf3376ae0a9d35e614ab6c5941814e6283ed375 100644
+--- a/runtime/src/runtime.cpp
++++ b/runtime/src/runtime.cpp
+@@ -26,6 +26,7 @@
+ #include "GPU_Soft.h"
+ #include "NDSCart.h"
+ #include "native2d.hpp"
++#include "mainram_mirror.hpp"
+ #include "ntr/interp_hook.hpp"
+ #include "ntr/log_redaction.hpp"
+ #include "arm7core.hpp"
+@@ -2642,6 +2643,8 @@ void RuntimeImpl::do_save(State& s) {
+     // MainRAM (16 MiB) is ours now: copy it out of melonDS's allocation instead of inside `nds`.
+     if (s.mainram.size() < nds->MainRAMMaxSize) s.mainram.resize(nds->MainRAMMaxSize);
+     if (s.mainram.size() != nds->MainRAMMaxSize) fatal("rollback: main RAM buffer size mismatch (%zu vs %u)", s.mainram.size(), nds->MainRAMMaxSize);
++    fold_mainram_mirrors(mainram_dirty, nds->MainRAMMask);
++    if (arm7_) fold_mainram_mirrors(arm7_->mainram_dirty, nds->MainRAMMask);
+     mainram_save_slot(s, states_, mainram_dirty, arm7_ ? &arm7_->mainram_dirty : nullptr,
+                       nds->MainRAM, nds->MainRAMMaxSize);
+     const double t_nds = ms_since(t0);
+@@ -2701,6 +2704,8 @@ void RuntimeImpl::do_load(const State& s) {
+     // guest memory sees the restored contents. Copy in place; page tables/DMA/JIT fastmem point into this allocation.
+     if (s.mainram.size() != nds->MainRAMMaxSize) fatal("rollback: main RAM buffer size mismatch on load (%zu vs %u)", s.mainram.size(), nds->MainRAMMaxSize);
+     size_t load_pages_total = 0, load_pages_copied = 0, load_pages_checked = 0;
++    fold_mainram_mirrors(mainram_dirty, nds->MainRAMMask);
++    if (arm7_) fold_mainram_mirrors(arm7_->mainram_dirty, nds->MainRAMMask);
+     mainram_load_slot(s, states_, mainram_dirty, arm7_ ? &arm7_->mainram_dirty : nullptr,
+                       nds->MainRAM, nds->MainRAMMaxSize, &load_pages_total, &load_pages_copied, &load_pages_checked);
+     const auto t_ram = trace ? std::chrono::steady_clock::now() : t0;
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index 7f24460c562015cae9e2bac80d294e416ce0e490..219497b129d94ad3577092dc8f0deabb529461f8 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -89,6 +89,11 @@ add_executable(test_console_ui test_console_ui.cpp)
+ target_include_directories(test_console_ui PRIVATE ${PROJECT_SOURCE_DIR}/kq9e)
+ add_test(NAME console_ui COMMAND test_console_ui)
+ 
++# Dirty-page tracking through main RAM mirrors (synthetic; no ROM).
++add_executable(test_mainram_mirror ${PROJECT_SOURCE_DIR}/runtime/tests/test_mainram_mirror.cpp)
++target_include_directories(test_mainram_mirror PRIVATE ${PROJECT_SOURCE_DIR}/runtime/src ${PROJECT_SOURCE_DIR}/runtime/include)
++add_test(NAME mainram_mirror COMMAND test_mainram_mirror)
++
+ # Region-specific netplay hash block sets (synthetic table data only).
+ add_executable(test_desync_blocks test_desync_blocks.cpp)
+ target_include_directories(test_desync_blocks PRIVATE ${PROJECT_SOURCE_DIR}/kq9e/netplay)
