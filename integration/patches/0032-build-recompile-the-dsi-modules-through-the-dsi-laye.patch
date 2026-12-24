@@ -1,0 +1,21 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shabbypenguin <Shabbypenguin@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 22:15:47 -0500
+Subject: [PATCH] build: recompile the DSi modules through the dsi layer
+
+---
+ CMakeLists.txt | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 2cb79505004ce24ac6805d683a5c2de473901c3d..9e1d51ffb590ccc00a0ba65d64c96dc0244571d1 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -75,6 +75,7 @@ add_library(blip_buf STATIC third_party/blip-buf/blip_buf.c)
+ target_include_directories(blip_buf SYSTEM PUBLIC third_party/blip-buf)
+ 
+ add_subdirectory(common)
++set(NTR_CONSOLE_MODULES src/twl_modules.cpp)  # DSi title
+ add_subdirectory(recompiler)
+ add_subdirectory(tools)
+ if(KQ9E_BUILD_GAME)

@@ -82,6 +82,12 @@ struct Program {
     const Module* module_by_name(const std::string& name) const;
 };
 
+// What differs per console; defined once, by ds_modules.cpp or by the layer that extends the DS.
+namespace console {
+void add_arm9_modules(const ntr::Rom& rom, Program& program);  // after the ARM9 autoloads
+void add_arm7_modules(const ntr::Rom& rom, Program& program);  // after the ARM7 autoload (only when recompiling it)
+}
+
 // Build the module list from a ROM: ARM9 static ("main"), autoloads ("itcm"/"dtcm") and all ARM9 overlays; with arm7,
 // also the ARM7's code (its static part and autoload, and on DSi titles the ARM7i blocks).
 Program load_program(const ntr::Rom& rom, bool arm7 = false);
