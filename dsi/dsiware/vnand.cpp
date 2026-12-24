@@ -14,6 +14,7 @@
 #include "vnand.hpp"
 
 #include "ntr/aes.hpp"
+#include "ntr/console_ext.hpp"
 
 #include <algorithm>
 #include <array>
@@ -427,6 +428,10 @@ bool modcrypt_decrypt(std::vector<uint8_t>& rom) {
 }
 
 bool active() { return g.active; }
+void install_virtual_file() {
+    static constexpr VirtualFile file{kVirtualNandPath, &active, &size, &read, &write};
+    set_virtual_file(&file);
+}
 uint64_t size() { return kTotalBytes + kFooterSize; }
 
 void read(uint64_t offset, uint8_t* out, uint64_t len) {

@@ -1,7 +1,7 @@
 // High-level emulation of the ARM9 BIOS software interrupts (SWI/SVC) used by NitroSDK games.
 #include <cmath>
 
-#include "dsi_swi.hpp"
+#include "ntr/console_ext.hpp"
 #include "runtime_internal.hpp"
 
 namespace ntr {
@@ -210,10 +210,15 @@ void bit_unpack(NtrCpu* c, u32 src, u32 dst, u32 info) {
     }
 }
 
+SwiOverride g_swi_override = nullptr;
+
 }  // namespace
+
+void set_swi_override(SwiOverride override_fn) { g_swi_override = override_fn; }
 
 void RuntimeImpl::swi(u32 number, u32 pc) {
     NtrCpu* c = &cpu;
+    if (g_swi_override && g_swi_override(c, number, cpu.r)) return;
     switch (number) {
     case 0x03:  // WaitByLoop
         cpu.cycles += int64_t(cpu.r[0]) * 4;
@@ -275,8 +280,6 @@ void RuntimeImpl::swi(u32 number, u32 pc) {
     case 0x11:  // LZ77UnCompReadNormalWrite8bit
         lz77(*this, c, cpu.r[0], cpu.r[1], false, 0, 0);
         break;
-    case 0x02:  // DSi: LZ77UnCompReadByCallbackWrite16bit
-    case 0x19:  // DSi: LZ77UnCompReadByCallbackWrite16bit (second entry)
     case 0x12:  // LZ77UnCompReadByCallbackWrite16bit (DS numbering)
         lz77(*this, c, cpu.r[0], cpu.r[1], true, cpu.r[2], cpu.r[3]);
         break;
@@ -289,13 +292,8 @@ void RuntimeImpl::swi(u32 number, u32 pc) {
     case 0x15:  // RLUnCompReadByCallbackWrite16bit
         rle(*this, c, cpu.r[0], cpu.r[1], true, cpu.r[2], cpu.r[3]);
         break;
-    default: {
-        // DSi crypto SWIs (RSA, SHA-1).
-        const dsi::Mem mem{c, [](void* x, u32 a) { return u8(ntr_rd8(static_cast<NtrCpu*>(x), a)); },
-                           [](void* x, u32 a, u8 v) { ntr_wr8(static_cast<NtrCpu*>(x), a, v); }};
-        if (dsi::crypto_swi(mem, number, cpu.r)) break;
+    default:
         fatal("unimplemented BIOS SWI %02x at %08x", number, pc);
-    }
     }
 }
 

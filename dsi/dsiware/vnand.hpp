@@ -19,6 +19,9 @@ bool init(const std::vector<uint8_t>& rom, std::vector<uint8_t> save);
 bool modcrypt_decrypt(std::vector<uint8_t>& rom);
 bool active();
 
+// Makes this NAND the file melonDS opens as kVirtualNandPath (ntr::set_virtual_file).
+void install_virtual_file();
+
 // The image as a file: the eMMC contents, encrypted as on a console, then the 0x40-byte no$gba footer.
 uint64_t size();
 void read(uint64_t offset, uint8_t* out, uint64_t len);

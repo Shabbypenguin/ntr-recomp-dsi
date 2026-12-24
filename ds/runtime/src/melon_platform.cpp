@@ -25,8 +25,14 @@
 #include "SPI_Firmware.h"
 #include "instance_lan.hpp"
 #include "local_wireless.hpp"
-#include "vnand.hpp"
+#include "ntr/console_ext.hpp"
 #include "runtime_internal.hpp"
+
+namespace {
+const ntr::VirtualFile* g_virtual = nullptr;  // non-null whenever a handle without a FILE exists
+}
+
+void ntr::set_virtual_file(const VirtualFile* file) { g_virtual = file; }
 
 namespace melonDS::Platform {
 
@@ -34,7 +40,7 @@ void SignalStop(StopReason reason, void* userdata) { ntr::log("melonDS stop sign
 
 // ---- files ----
 
-// A real file, or (f == nullptr) the virtual DSi NAND (vnand.cpp), read and written at `pos`.
+// A real file, or (f == nullptr) the registered virtual file, read and written at `pos`.
 struct FileHandle {
     std::FILE* f;
     u64 pos = 0;
@@ -44,7 +50,7 @@ std::string GetLocalFilePath(const std::string& filename) { return filename; }
 
 FileHandle* OpenFile(const std::string& path, FileMode mode) {
     if ((mode & FileMode::ReadWrite) == FileMode::None) return nullptr;
-    if (path == ntr::vnand::kVirtualNandPath) return ntr::vnand::active() ? new FileHandle{nullptr} : nullptr;
+    if (g_virtual && path == g_virtual->path) return g_virtual->active() ? new FileHandle{nullptr} : nullptr;
     bool exists = std::filesystem::exists(path);
     if ((mode & FileMode::NoCreate) && !exists) return nullptr;
     const char* m;
@@ -76,7 +82,7 @@ bool CloseFile(FileHandle* file) {
     delete file;
     return ok;
 }
-bool IsEndOfFile(FileHandle* file) { return file->f ? std::feof(file->f) != 0 : file->pos >= ntr::vnand::size(); }
+bool IsEndOfFile(FileHandle* file) { return file->f ? std::feof(file->f) != 0 : file->pos >= g_virtual->size(); }
 bool FileReadLine(char* str, int count, FileHandle* file) { return file->f && std::fgets(str, count, file->f) != nullptr; }
 u64 FilePosition(FileHandle* file) {
     if (!file->f) return file->pos;
@@ -89,7 +95,7 @@ u64 FilePosition(FileHandle* file) {
 }
 bool FileSeek(FileHandle* file, s64 offset, FileSeekOrigin origin) {
     if (!file->f) {
-        const s64 base = origin == FileSeekOrigin::Start ? 0 : origin == FileSeekOrigin::Current ? s64(file->pos) : s64(ntr::vnand::size());
+        const s64 base = origin == FileSeekOrigin::Start ? 0 : origin == FileSeekOrigin::Current ? s64(file->pos) : s64(g_virtual->size());
         if (base + offset < 0) return false;
         file->pos = u64(base + offset);
         return true;
@@ -107,10 +113,10 @@ void FileRewind(FileHandle* file) {
 }
 u64 FileRead(void* data, u64 size, u64 count, FileHandle* file) {
     if (!file->f) {
-        const u64 total = ntr::vnand::size();
+        const u64 total = g_virtual->size();
         if (!size || file->pos >= total) return 0;
         const u64 n = std::min(count, (total - file->pos) / size);
-        ntr::vnand::read(file->pos, static_cast<uint8_t*>(data), n * size);
+        g_virtual->read(file->pos, static_cast<uint8_t*>(data), n * size);
         file->pos += n * size;
         return n;
     }
@@ -119,7 +125,7 @@ u64 FileRead(void* data, u64 size, u64 count, FileHandle* file) {
 bool FileFlush(FileHandle* file) { return !file->f || std::fflush(file->f) == 0; }
 u64 FileWrite(const void* data, u64 size, u64 count, FileHandle* file) {
     if (!file->f) {
-        ntr::vnand::write(file->pos, static_cast<const uint8_t*>(data), size * count);
+        g_virtual->write(file->pos, static_cast<const uint8_t*>(data), size * count);
         file->pos += size * count;
         return count;
     }
@@ -134,7 +140,7 @@ u64 FileWriteFormatted(FileHandle* file, const char* fmt, ...) {
     return n < 0 ? 0 : u64(n);
 }
 u64 FileLength(FileHandle* file) {
-    if (!file->f) return ntr::vnand::size();
+    if (!file->f) return g_virtual->size();
 #ifdef _WIN32
     const __int64 pos = _ftelli64(file->f);
     if (pos < 0 || _fseeki64(file->f, 0, SEEK_END) != 0) return 0;
