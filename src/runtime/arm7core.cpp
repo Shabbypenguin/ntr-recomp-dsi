@@ -115,10 +115,6 @@ void Arm7Core::mainram_mark_dirty(u32 addr) {
     if (page >= 4096) return;
     mainram_dirty[page >> 3] |= (uint8_t)(1u << (page & 7));
 }
-bool Arm7Core::mainram_page_dirty(u32 page) const {
-    if (page >= 4096) return false;
-    return (mainram_dirty[page >> 3] >> (page & 7)) & 1u;
-}
 void Arm7Core::mainram_restore_fast_path(u32 addr) {
     u32 off = addr;
     if (addr >= 0x02000000u && addr < 0x03000000u) off = addr - 0x02000000u;
@@ -126,9 +122,6 @@ void Arm7Core::mainram_restore_fast_path(u32 addr) {
     const u32 vpage = 0x2000u + (off >> 12);
     if (vpage >= write_pages_.size()) return;
     if (write_pages_[vpage] == nullptr) write_pages_[vpage] = nds_.MainRAM + (off & nds_.MainRAMMask);
-}
-void Arm7Core::mainram_invalidate_fast_path() {
-    for (u32 a = 0x02000000u; a < 0x03000000u; a += 0x1000u) write_pages_[a >> 12] = nullptr;
 }
 
 u32 Arm7Core::bus_read32(u32 a) {
@@ -503,7 +496,7 @@ void Arm7Core::interpret(u32 target, u32 stop) {
         const u32 pc = pc_of();
         ring_pc[ring_n & 31] = pc | ((a.CPSR >> 5) & 1);
         ring_lr[ring_n++ & 31] = a.R[14];
-        if (pc < 0x02000000u || pc >= 0x04000000u) {
+        if (!(pc < 0x00010000u || (pc >= 0x02000000u && pc < 0x04000000u))) {
             store();
             for (u32 i = ring_n > 32 ? ring_n - 32 : 0; i < ring_n; i++) log("  interpreted %08x (lr %08x)\n", ring_pc[i & 31], ring_lr[i & 31]);
             die("interpreted code left guest code", pc, target);
@@ -1010,7 +1003,9 @@ void Arm7Core::load(const Saved& s) {
     }
     fibers_.swap(keep);
     current_fiber_ = s.current_fiber;
-    cpu.lr_ring = fibers_[current_fiber_].lr_ring ? fibers_[current_fiber_].lr_ring.get() : cpu.lr_ring;
+    if (current_fiber_ < fibers_.size() && fibers_[current_fiber_].lr_ring) {
+        cpu.lr_ring = fibers_[current_fiber_].lr_ring.get();
+    }
     // map_pages() compares what it depends on and returns early when nothing moved; most loads
     // restore the same mapping, and a forced rebuild here cost ~0.9 ms per load.
     map_pages();

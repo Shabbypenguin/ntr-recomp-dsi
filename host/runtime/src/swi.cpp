@@ -142,6 +142,10 @@ void huffman(RuntimeImpl& r, NtrCpu* c, u32 src, u32 dst, u32 param, u32 callbac
     Reader in{&r, c, src, callbacks};
     u32 header = open_stream(r, c, in, dst, param);
     const u32 bits = header & 0xF, size = header >> 8;
+    if (bits == 0 || bits > 8 || (32 % bits) != 0) {
+        close_stream(r, c, in);
+        return;
+    }
     // The tree is read into a host buffer: size byte, then (size+1)*2 bytes of nodes.
     u8 tree_size = in.byte();
     std::vector<u8> tree((tree_size + 1) * 2);
@@ -149,12 +153,22 @@ void huffman(RuntimeImpl& r, NtrCpu* c, u32 src, u32 dst, u32 param, u32 callbac
     for (size_t i = 1; i < tree.size(); i++) tree[i] = in.byte();
     u32 written = 0, out_word = 0, out_bits = 0;
     u32 node = 1;  // offset of the root node in `tree`
-    while (written < size) {
+    const u32 max_words = (size + 3u) / 4u + 1024u;
+    u32 words = 0;
+    while (written < size && words++ < max_words) {
         u32 data = in.word();
         for (int i = 31; i >= 0 && written < size; i--) {
+            if (node >= tree.size()) {
+                close_stream(r, c, in);
+                return;
+            }
             u8 n = tree[node];
             bool bit = (data >> i) & 1;
             u32 child = (node & ~1u) + (n & 0x3F) * 2 + 2 + (bit ? 1 : 0);
+            if (child >= tree.size()) {
+                close_stream(r, c, in);
+                return;
+            }
             bool leaf = bit ? (n & 0x40) : (n & 0x80);
             if (leaf) {
                 out_word |= u32(tree[child]) << out_bits;
@@ -175,13 +189,15 @@ void huffman(RuntimeImpl& r, NtrCpu* c, u32 src, u32 dst, u32 param, u32 callbac
 
 void bit_unpack(NtrCpu* c, u32 src, u32 dst, u32 info) {
     u32 len = rd16(c, info), sw = rd8(c, info + 2), dw = rd8(c, info + 3), off = rd32(c, info + 4);
+    if (sw == 0 || sw > 32 || dw == 0 || dw > 32) return;
     bool zero = off >> 31;
     off &= 0x7FFFFFFF;
     u32 out = 0, out_bits = 0;
+    const u32 mask = sw == 32 ? 0xFFFFFFFFu : ((1u << sw) - 1u);
     for (u32 i = 0; i < len; i++) {
         u32 b = rd8(c, src + i);
         for (u32 j = 0; j < 8; j += sw) {
-            u32 v = (b >> j) & ((1u << sw) - 1);
+            u32 v = (b >> j) & mask;
             if (v || zero) v += off;
             out |= v << out_bits;
             out_bits += dw;

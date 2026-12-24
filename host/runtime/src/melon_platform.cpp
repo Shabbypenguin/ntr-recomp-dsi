@@ -78,7 +78,15 @@ bool CloseFile(FileHandle* file) {
 }
 bool IsEndOfFile(FileHandle* file) { return file->f ? std::feof(file->f) != 0 : file->pos >= ntr::vnand::size(); }
 bool FileReadLine(char* str, int count, FileHandle* file) { return file->f && std::fgets(str, count, file->f) != nullptr; }
-u64 FilePosition(FileHandle* file) { return file->f ? u64(std::ftell(file->f)) : file->pos; }
+u64 FilePosition(FileHandle* file) {
+    if (!file->f) return file->pos;
+#ifdef _WIN32
+    const __int64 p = _ftelli64(file->f);
+#else
+    const off_t p = fseeko(file->f, 0, SEEK_CUR) == 0 ? ftello(file->f) : -1;
+#endif
+    return p < 0 ? 0 : u64(p);
+}
 bool FileSeek(FileHandle* file, s64 offset, FileSeekOrigin origin) {
     if (!file->f) {
         const s64 base = origin == FileSeekOrigin::Start ? 0 : origin == FileSeekOrigin::Current ? s64(file->pos) : s64(ntr::vnand::size());
@@ -87,7 +95,11 @@ bool FileSeek(FileHandle* file, s64 offset, FileSeekOrigin origin) {
         return true;
     }
     int o = origin == FileSeekOrigin::Start ? SEEK_SET : origin == FileSeekOrigin::Current ? SEEK_CUR : SEEK_END;
-    return std::fseek(file->f, long(offset), o) == 0;
+#ifdef _WIN32
+    return _fseeki64(file->f, offset, o) == 0;
+#else
+    return fseeko(file->f, off_t(offset), o) == 0;
+#endif
 }
 void FileRewind(FileHandle* file) {
     if (file->f) std::rewind(file->f);
@@ -123,11 +135,18 @@ u64 FileWriteFormatted(FileHandle* file, const char* fmt, ...) {
 }
 u64 FileLength(FileHandle* file) {
     if (!file->f) return ntr::vnand::size();
-    long pos = std::ftell(file->f);
-    std::fseek(file->f, 0, SEEK_END);
-    long len = std::ftell(file->f);
-    std::fseek(file->f, pos, SEEK_SET);
-    return u64(len);
+#ifdef _WIN32
+    const __int64 pos = _ftelli64(file->f);
+    if (pos < 0 || _fseeki64(file->f, 0, SEEK_END) != 0) return 0;
+    const __int64 len = _ftelli64(file->f);
+    _fseeki64(file->f, pos, SEEK_SET);
+#else
+    const off_t pos = ftello(file->f);
+    if (pos < 0 || fseeko(file->f, 0, SEEK_END) != 0) return 0;
+    const off_t len = ftello(file->f);
+    fseeko(file->f, pos, SEEK_SET);
+#endif
+    return len < 0 ? 0 : u64(len);
 }
 
 // ---- logging ----
@@ -356,10 +375,11 @@ void log_https_request(ntr::RuntimeImpl& rt, const u8* f, int len) {
     const u8* ram = rt.nds->MainRAM;
     const size_t size = 4u << 20;
     std::string found;
-    for (size_t i = 0; i + 5 < size; i++) {
-        if (std::memcmp(ram + i, "POST ", 5) != 0 && std::memcmp(ram + i, "GET /", 5) != 0 &&
-            std::memcmp(ram + i, "returncd=", 9) != 0)
-            continue;
+    for (size_t i = 0; i + 5 <= size; i++) {
+        const bool is_post = std::memcmp(ram + i, "POST ", 5) == 0;
+        const bool is_get = std::memcmp(ram + i, "GET /", 5) == 0;
+        const bool is_rcd = (i + 9 <= size) && std::memcmp(ram + i, "returncd=", 9) == 0;
+        if (!is_post && !is_get && !is_rcd) continue;
         size_t end = i;
         while (end < size && end - i < 1024 && ram[end] && (ram[end] >= 0x20 || ram[end] == '\r' || ram[end] == '\n'))
             end++;

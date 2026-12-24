@@ -215,6 +215,12 @@ void plain_sector(uint32_t lba, uint8_t* out) {
 }  // namespace
 
 bool init(const std::vector<uint8_t>& rom, std::vector<uint8_t> save) {
+    g.active = false;
+    g.dirty = false;
+    g.save_gen = 0;
+    g.stats = {};
+    g.app.clear();
+    g.save.clear();
     if (rom.size() < 0x1000 || !(rom[0x12] & 0x02)) return false;
     auto rd32 = [&](uint32_t o) { return uint32_t(rom[o]) | uint32_t(rom[o + 1]) << 8 | uint32_t(rom[o + 2]) << 16 | uint32_t(rom[o + 3]) << 24; };
     const uint32_t tid_lo = rd32(0x230), tid_hi = rd32(0x234), pub_size = rd32(0x238);

@@ -214,25 +214,36 @@ bool crypto_swi(const Mem& mem, uint32_t num, uint32_t* r) {
         case 0x24: { Sha1 c; sha1_init(c); ctx_store(cpu, r[0], c); return true; }
         case 0x25: {
             Sha1 c; ctx_load(cpu, r[0], c);
-            std::vector<uint8_t> tmp(r[2]);
-            rdbuf(cpu, r[1], tmp.data(), r[2]);
-            sha1_update(c, tmp.data(), r[2]);
+            uint8_t buf[4096];
+            for (uint32_t off = 0; off < r[2];) {
+                const uint32_t chunk = std::min<uint32_t>(sizeof(buf), r[2] - off);
+                rdbuf(cpu, r[1] + off, buf, chunk);
+                sha1_update(c, buf, chunk);
+                off += chunk;
+            }
             ctx_store(cpu, r[0], c);
+            g_mem = nullptr;
             return true;
         }
         case 0x26: {
             Sha1 c; ctx_load(cpu, r[1], c);
             uint8_t d[20]; sha1_final(c, d);
             wrbuf(cpu, r[0], d, 20);
+            g_mem = nullptr;
             return true;
         }
         case 0x27: {
             Sha1 c; sha1_init(c);
-            std::vector<uint8_t> tmp(r[2]);
-            rdbuf(cpu, r[1], tmp.data(), r[2]);
-            sha1_update(c, tmp.data(), r[2]);
+            uint8_t buf[4096];
+            for (uint32_t off = 0; off < r[2];) {
+                const uint32_t chunk = std::min<uint32_t>(sizeof(buf), r[2] - off);
+                rdbuf(cpu, r[1] + off, buf, chunk);
+                sha1_update(c, buf, chunk);
+                off += chunk;
+            }
             uint8_t d[20]; sha1_final(c, d);
             wrbuf(cpu, r[0], d, 20);
+            g_mem = nullptr;
             return true;
         }
         case 0x28: {

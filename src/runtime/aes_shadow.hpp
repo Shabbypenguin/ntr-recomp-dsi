@@ -30,7 +30,6 @@ class AesShadow {
     // Returns 0 on PASS, nonzero on mismatch or zero comparisons.
     int finish_compare() const;
 
-    uint64_t ops_compared() const noexcept { return ops_compared_; }
     uint64_t mismatches() const noexcept { return mismatches_; }
 
   private:
