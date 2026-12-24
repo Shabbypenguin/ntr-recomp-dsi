@@ -812,9 +812,10 @@ EmitStats emit_c(const Program& program, const Analysis& analysis, const std::fi
     }
     if (options.progress) options.progress(options.progress_ctx, "funcs.h done", order.size(), order.size());
 
-    const size_t per_shard = (order.size() + options.shards - 1) / options.shards;
-    for (size_t shard = 0; shard < options.shards; shard++) {
-        if (options.progress) options.progress(options.progress_ctx, "shard", shard, options.shards);
+    const size_t shards = std::max<size_t>(1, options.shards);
+    const size_t per_shard = (order.size() + shards - 1) / shards;
+    for (size_t shard = 0; shard < shards; shard++) {
+        if (options.progress) options.progress(options.progress_ctx, "shard", shard, shards);
         char name[32];
         std::snprintf(name, sizeof name, "funcs_%03zu.c", shard);
         std::ofstream f(out_dir / name, std::ios::binary);

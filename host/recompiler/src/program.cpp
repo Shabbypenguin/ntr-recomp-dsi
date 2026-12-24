@@ -217,7 +217,10 @@ Config load_config(const Program& program, const std::filesystem::path& dir) {
         line = trim(line);
         if (line.empty()) continue;
         if (line.front() == '[') {
-            std::string name = line.substr(1, line.find(']') - 1);
+            const size_t close = line.find(']');
+            if (close == std::string::npos || close <= 1)
+                throw std::runtime_error(std::string(file) + ":" + std::to_string(lineno) + ": malformed module header");
+            std::string name = line.substr(1, close - 1);
             module = program.module_by_name(name);
             if (!module) throw std::runtime_error(std::string(file) + ":" + std::to_string(lineno) + ": unknown module " + name);
             continue;
@@ -225,7 +228,8 @@ Config load_config(const Program& program, const std::filesystem::path& dir) {
         if (!module) throw std::runtime_error(std::string(file) + ":" + std::to_string(lineno) + ": entry before module header");
         std::istringstream ss(line);
         std::string addr, size, mode, name, flag;
-        ss >> addr >> size >> mode;
+        if (!(ss >> addr >> size >> mode))
+            throw std::runtime_error(std::string(file) + ":" + std::to_string(lineno) + ": malformed function entry");
         FunctionSeed s;
         s.module = module->id;
         s.addr = uint32_t(std::stoul(addr, nullptr, 16));

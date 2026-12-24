@@ -177,7 +177,7 @@ struct Builder {
                         if ((op & 0xFF00) != (0x4800u | (rn << 8))) continue;  // ldr rN, [pc, #imm]
                         const uint32_t lit = ((b + 4) & ~3u) + (op & 0xFF) * 4;
                         // Return address: the next instruction, possibly after a zero padding halfword.
-                        const uint32_t ret = m->read16(a + 2) == 0 ? a + 4 : a + 2;
+                        const uint32_t ret = (m->contains(a + 2, 2) && m->read16(a + 2) == 0) ? a + 4 : a + 2;
                         if (m->contains(lit, 4) && (m->read32(lit) == ((a + 2) | 1) || m->read32(lit) == (ret | 1))) {
                             in.flow = Flow::IndirectCall;
                             in.target = m->read32(lit) & ~1u;  // where execution continues

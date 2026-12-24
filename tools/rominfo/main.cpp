@@ -63,14 +63,28 @@ int main(int argc, char** argv) {
             for (const auto& f : rom.files()) std::printf("  [%4u] 0x%08x %10u  %s\n", f.id, f.offset, f.size, f.path.c_str());
         // [MODS] Extract all named NitroFS files when --extract DIR is requested.
         if (!extract_dir.empty()) {
-            const std::filesystem::path root(extract_dir);
+            const std::filesystem::path root = std::filesystem::weakly_canonical(extract_dir);
             std::filesystem::create_directories(root);
             for (const auto& f : rom.files()) {
-                const std::filesystem::path out_path = root / std::filesystem::path(f.path);
+                const std::filesystem::path rel(f.path);
+                const std::filesystem::path norm = rel.lexically_normal();
+                if (rel.is_absolute() || norm.empty() || *norm.begin() == "..") {
+                    std::fprintf(stderr, "error: unsafe NitroFS path: %s\n", f.path.c_str());
+                    return 3;
+                }
+                const std::filesystem::path out_path = root / norm;
                 std::filesystem::create_directories(out_path.parent_path());
                 std::ofstream out(out_path, std::ios::binary);
+                if (!out) {
+                    std::fprintf(stderr, "error: cannot write %s\n", out_path.string().c_str());
+                    return 3;
+                }
                 const auto span = rom.fat_file(f.id);
                 if (!span.empty()) out.write(reinterpret_cast<const char*>(span.data()), std::streamsize(span.size()));
+                if (!out) {
+                    std::fprintf(stderr, "error: write failed for %s\n", out_path.string().c_str());
+                    return 3;
+                }
             }
             std::printf("extracted  %zu files -> %s\n", rom.files().size(), extract_dir.c_str());
         }

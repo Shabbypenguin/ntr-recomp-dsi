@@ -48,6 +48,7 @@ static int run_raw(const std::string& blob, uint32_t base, const std::string& fu
 int main(int argc, char** argv) {
     std::string rom_path, config_dir, out_dir, report_path, raw_path, raw_funcs;
     uint32_t raw_base = 0;
+    std::string raw_base_str;
     bool allow_unknown = false;
     for (int i = 1; i < argc; i++) {
         auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
@@ -57,8 +58,22 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--report")) report_path = next();
         else if (!std::strcmp(argv[i], "--allow-unknown-rom")) allow_unknown = true;
         else if (!std::strcmp(argv[i], "--raw")) raw_path = next();
-        else if (!std::strcmp(argv[i], "--raw-base")) raw_base = uint32_t(std::stoul(next(), nullptr, 16));
+        else if (!std::strcmp(argv[i], "--raw-base")) raw_base_str = next();
         else if (!std::strcmp(argv[i], "--raw-funcs")) raw_funcs = next();
+    }
+    if (!raw_base_str.empty()) {
+        try {
+            size_t pos = 0;
+            unsigned long v = std::stoul(raw_base_str, &pos, 16);
+            if (pos != raw_base_str.size()) {
+                std::fprintf(stderr, "invalid --raw-base: %s\n", raw_base_str.c_str());
+                return 2;
+            }
+            raw_base = uint32_t(v);
+        } catch (const std::exception&) {
+            std::fprintf(stderr, "invalid --raw-base: %s\n", raw_base_str.c_str());
+            return 2;
+        }
     }
     if (!raw_path.empty()) return run_raw(raw_path, raw_base, raw_funcs, out_dir);
     if (rom_path.empty() || config_dir.empty() || out_dir.empty()) {
