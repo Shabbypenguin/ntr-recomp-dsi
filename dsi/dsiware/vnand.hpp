@@ -6,6 +6,8 @@
 #include <functional>
 #include <vector>
 
+#include "modcrypt.hpp"
+
 namespace ntr::vnand {
 
 inline constexpr const char* kVirtualNandPath = "ntr-virtual-nand";
@@ -14,9 +16,7 @@ inline constexpr const char* kVirtualNandPath = "ntr-virtual-nand";
 // public.sav (a blank formatted one is made if it is empty or the wrong size). False if `rom` is not DSiWare.
 bool init(const std::vector<uint8_t>& rom, std::vector<uint8_t> save);
 
-// Decrypts a retail DSi ROM's modcrypt areas in place (keys from the header, as melonDS does it). False if the ROM is
-// not modcrypted or uses the debug key.
-bool modcrypt_decrypt(std::vector<uint8_t>& rom);
+using dsi::modcrypt_decrypt;  // not DSiWare-specific, so it lives in modcrypt.hpp
 bool active();
 
 // Makes this NAND the file melonDS opens as kVirtualNandPath (ntr::set_virtual_file).
