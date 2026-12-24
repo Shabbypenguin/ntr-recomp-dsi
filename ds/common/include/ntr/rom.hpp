@@ -159,4 +159,9 @@ struct KnownRom {
 std::span<const KnownRom> known_roms();
 const KnownRom* find_known_rom(const Sha1Digest& digest);
 
+// Game data the DS layer asks for. known_roms() and this are defined once: by the game, or by default_game.cpp.
+// Offsets at which this game's ROM is known to hold the TWL digest HMAC key, tried before scanning the ARM9 binary
+// (rom_patch.cpp). Offsets only, never key bytes.
+std::span<const size_t> twl_key_offsets();
+
 }  // namespace ntr

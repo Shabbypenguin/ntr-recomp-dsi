@@ -69,12 +69,10 @@ bool find_twl_hmac_key(const std::vector<uint8_t>& rom, uint32_t arm9_off, uint3
     };
 
     // Fast-path check at known SDK TWL library location before scanning ARM9.
-    const size_t hint_offsets[] = {
-        0xC8F5C,
-        arm9_off >= 0x4000 ? size_t(arm9_off) + (0xC8F5C - 0x4000) : size_t(0xC8F5C),
-    };
-    for (size_t off : hint_offsets) {
-        if (test_offset(off)) return true;
+    for (const size_t hint : twl_key_offsets()) {
+        // Also as an offset into an ARM9 binary that does not start at 0x4000.
+        const size_t moved = arm9_off >= 0x4000 && hint >= 0x4000 ? size_t(arm9_off) + (hint - 0x4000) : hint;
+        if (test_offset(hint) || test_offset(moved)) return true;
     }
 
     const size_t scan_start = std::min<size_t>(arm9_off, rom.size());
