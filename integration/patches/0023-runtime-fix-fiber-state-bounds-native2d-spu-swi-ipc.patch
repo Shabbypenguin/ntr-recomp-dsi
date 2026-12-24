@@ -1,0 +1,399 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shabbypenguin <Shabbypenguin@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 15:16:28 -0500
+Subject: [PATCH] runtime: fix fiber/state bounds, Native2D/SPU/SWI/IPC safety,
+ and dead code
+
+---
+ runtime/src/fiber.cpp            |  3 ++-
+ runtime/src/gx_match.cpp         | 13 +++++++++----
+ runtime/src/instance_lan.cpp     | 13 +++++++------
+ runtime/src/local_wireless.cpp   | 14 ++++++++++----
+ runtime/src/native2d.cpp         | 21 ++++++++++++---------
+ runtime/src/runtime.cpp          | 15 +++++----------
+ runtime/src/runtime_internal.hpp |  5 -----
+ runtime/src/spi.cpp              |  4 ----
+ runtime/src/spi.hpp              |  1 -
+ runtime/src/spi_shadow.cpp       |  4 ----
+ runtime/src/spi_shadow.hpp       |  1 -
+ tests/test_native2d.cpp          |  7 +++++++
+ 12 files changed, 52 insertions(+), 49 deletions(-)
+
+diff --git a/runtime/src/fiber.cpp b/runtime/src/fiber.cpp
+index f0fe18732d93da80ae5004452b567ccade6de78e..d2991755c19bfb171b99337115ba2a8b07db3ead 100644
+--- a/runtime/src/fiber.cpp
++++ b/runtime/src/fiber.cpp
+@@ -203,6 +203,7 @@ void fiber_save(const Fiber* f, FiberImage& out) {
+     const uintptr_t lo = uintptr_t(f->stack) + 4096, hi = lo + f->stack_size;
+     uintptr_t from = uintptr_t(f->sp);
+     from = from > lo + 64 ? from - 64 : lo;
++    if (from > hi) from = hi;
+     out.from = from;
+     out.stack.resize(hi - from);
+     std::memcpy(out.stack.data(), reinterpret_cast<const void*>(from), hi - from);
+@@ -249,7 +250,7 @@ Fiber* fiber_create(std::size_t stack_size, FiberEntry entry, void* arg) {
+     f->ctx.uc_stack.ss_sp = f->stack;
+     f->ctx.uc_stack.ss_size = stack_size;
+     f->ctx.uc_link = nullptr;
+-    uintptr_t p = reinterpret_cast<uintptr_t>(f);
++    uint64_t p = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(f));
+     makecontext(&f->ctx, reinterpret_cast<void (*)()>(fiber_trampoline), 2, unsigned(p & 0xFFFFFFFFu), unsigned(p >> 32));
+     return f;
+ }
+diff --git a/runtime/src/gx_match.cpp b/runtime/src/gx_match.cpp
+index 2ea833db10f469b893f3004e9271761f6b7f2e21..3ca9d71cd3d614e7e3fe577fdaf533acee33aab1 100644
+--- a/runtime/src/gx_match.cpp
++++ b/runtime/src/gx_match.cpp
+@@ -180,16 +180,20 @@ Quat to_quat(const Mat3& m) {
+     Quat q;
+     const double tr = m[0][0] + m[1][1] + m[2][2];
+     if (tr > 0) {
+-        const double s = std::sqrt(tr + 1) * 2;
++        const double s = std::sqrt(std::max(0.0, tr + 1.0)) * 2.0;
++        if (s <= 1e-12) return {1.0, 0.0, 0.0, 0.0};
+         q = {s / 4, (m[2][1] - m[1][2]) / s, (m[0][2] - m[2][0]) / s, (m[1][0] - m[0][1]) / s};
+     } else if (m[0][0] > m[1][1] && m[0][0] > m[2][2]) {
+-        const double s = std::sqrt(1 + m[0][0] - m[1][1] - m[2][2]) * 2;
++        const double s = std::sqrt(std::max(0.0, 1.0 + m[0][0] - m[1][1] - m[2][2])) * 2.0;
++        if (s <= 1e-12) return {1.0, 0.0, 0.0, 0.0};
+         q = {(m[2][1] - m[1][2]) / s, s / 4, (m[0][1] + m[1][0]) / s, (m[0][2] + m[2][0]) / s};
+     } else if (m[1][1] > m[2][2]) {
+-        const double s = std::sqrt(1 + m[1][1] - m[0][0] - m[2][2]) * 2;
++        const double s = std::sqrt(std::max(0.0, 1.0 + m[1][1] - m[0][0] - m[2][2])) * 2.0;
++        if (s <= 1e-12) return {1.0, 0.0, 0.0, 0.0};
+         q = {(m[0][2] - m[2][0]) / s, (m[0][1] + m[1][0]) / s, s / 4, (m[1][2] + m[2][1]) / s};
+     } else {
+-        const double s = std::sqrt(1 + m[2][2] - m[0][0] - m[1][1]) * 2;
++        const double s = std::sqrt(std::max(0.0, 1.0 + m[2][2] - m[0][0] - m[1][1])) * 2.0;
++        if (s <= 1e-12) return {1.0, 0.0, 0.0, 0.0};
+         q = {(m[1][0] - m[0][1]) / s, (m[0][2] + m[2][0]) / s, (m[1][2] + m[2][1]) / s, s / 4};
+     }
+     return q;
+@@ -257,6 +261,7 @@ Linear blend_linear(const std::vector<Entry>& a, size_t ia, std::vector<Entry>&
+         for (int i = 0; i < 4; i++) p[i] = pa[i] * wa + pb[i] * wb;
+     }
+     const double len = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2] + p[3] * p[3]);
++    if (len <= 1e-12) return Linear::Unsupported;
+     for (double& v : p) v /= len;
+     Mat3 s{};
+     for (int i = 0; i < 3; i++)
+diff --git a/runtime/src/instance_lan.cpp b/runtime/src/instance_lan.cpp
+index 74bd070e4bd8ce22ed65e82a2544b99733587e58..4150bc92618b09836cf3f54618a0eff901043308 100644
+--- a/runtime/src/instance_lan.cpp
++++ b/runtime/src/instance_lan.cpp
+@@ -82,10 +82,10 @@ bool InstanceLan::is_peer(uint32_t ip) const {
+ }
+ 
+ bool InstanceLan::outgoing(uint8_t* f, int len) {
+-    if (len < 42) return false;
++    if (len < 34) return false;
+     std::memcpy(mac_, f + 6, 6);
+     const int type = f[12] << 8 | f[13];
+-    if (type == 0x0806 && (f[20] << 8 | f[21]) == 1 && is_peer(get32(f + 38))) {
++    if (type == 0x0806 && len >= 42 && (f[20] << 8 | f[21]) == 1 && is_peer(get32(f + 38))) {
+         // An ARP request for another instance's console: answer it.
+         std::vector<uint8_t> r(60, 0);
+         std::memcpy(&r[0], f + 6, 6);
+@@ -172,13 +172,14 @@ int InstanceLan::incoming(uint8_t* f) {
+         return len;
+     }
+     Shared::Queue& q = shared_->queues[slot_];
+-    if (q.head == q.tail) return 0;
+     lock();
+     int len = 0;
+     if (q.head != q.tail) {
+         const auto& fr = q.frames[q.head % kQueueFrames];
+-        len = int(fr.len);
+-        std::memcpy(f, fr.data, size_t(len));
++        if (fr.len <= uint32_t(kMaxFrame)) {
++            len = int(fr.len);
++            std::memcpy(f, fr.data, size_t(len));
++        }
+         q.head++;
+     }
+     unlock();
+@@ -187,7 +188,7 @@ int InstanceLan::incoming(uint8_t* f) {
+ }
+ 
+ void InstanceLan::push(int slot, const uint8_t* f, int len) {
+-    if (len > kMaxFrame) return;
++    if (len < 0 || len > kMaxFrame) return;
+     lock();
+     Shared::Queue& q = shared_->queues[slot];
+     if (q.tail - q.head < uint32_t(kQueueFrames)) {  // (full: dropped, as on a busy network)
+diff --git a/runtime/src/local_wireless.cpp b/runtime/src/local_wireless.cpp
+index b834e1e3c5e8f05504d7fd272907c47516135c5d..e2b4bd3b28e595c6e31324cce714694a8a551fb8 100644
+--- a/runtime/src/local_wireless.cpp
++++ b/runtime/src/local_wireless.cpp
+@@ -108,8 +108,8 @@ void LocalWireless::write(int ring, const void* buf, uint32_t len) {
+ }
+ 
+ int LocalWireless::send(uint32_t type, uint8_t* data, int len, uint64_t timestamp) {
+-    if (len > kMaxFrameSize) {
+-        log("wireless: frame too big (%d bytes)\n", len);
++    if (len < 0 || len > kMaxFrameSize) {
++        log("wireless: frame size invalid (%d bytes)\n", len);
+         return 0;
+     }
+     lock();
+@@ -143,7 +143,7 @@ int LocalWireless::recv(uint8_t* data, bool block, uint64_t* timestamp) {
+         lock();
+         Header h{};
+         read(0, &h, sizeof h);
+-        if (h.magic != kMagic) {
++        if (h.magic != kMagic || h.length > uint32_t(kMaxFrameSize)) {
+             log("wireless: frame ring overflow\n");
+             read_offset_[0] = shared_->write_offset[0];
+             reset(slot_);
+@@ -180,7 +180,7 @@ uint16_t LocalWireless::recv_replies(uint8_t* data, uint64_t timestamp, uint16_t
+         lock();
+         Header h{};
+         read(1, &h, sizeof h);
+-        if (h.magic != kMagic) {
++        if (h.magic != kMagic || h.length > uint32_t(kMaxFrameSize)) {
+             log("wireless: reply ring overflow\n");
+             read_offset_[1] = shared_->write_offset[1];
+             reset(16 + slot_);
+@@ -194,6 +194,12 @@ uint16_t LocalWireless::recv_replies(uint8_t* data, uint64_t timestamp, uint16_t
+         }
+         if (h.length) {
+             const uint32_t aid = h.type >> 16;
++            if (aid < 1 || aid > 15 || h.length > 1024) {
++                log("wireless: invalid reply aid=%u len=%u\n", aid, h.length);
++                read_offset_[1] = (read_offset_[1] + h.length) % kRingSize;
++                unlock();
++                continue;
++            }
+             read(1, &data[(aid - 1) * 1024], h.length);
+             ret |= uint16_t(1u << aid);
+         }
+diff --git a/runtime/src/native2d.cpp b/runtime/src/native2d.cpp
+index 29e48144eb3cbb7c32c41f14cc209a77b7362ec5..37d45948ab58e36625e10a6582ced65e0eb5a5b6 100644
+--- a/runtime/src/native2d.cpp
++++ b/runtime/src/native2d.cpp
+@@ -727,18 +727,22 @@ void Native2D::on_map_vram(u32 bank, u8 cnt) {
+ }
+ 
+ void Native2D::on_write_palette(u32 addr, u32 size, u32 val) {
+-    addr &= 0x7FFu;
+-    if (size == 4) std::memcpy(&palette_[addr], &val, 4);
+-    else if (size == 2) {
++    if (size == 4) {
++        addr &= 0x7FCu;
++        std::memcpy(&palette_[addr], &val, 4);
++    } else if (size == 2) {
++        addr &= 0x7FEu;
+         const u16 v = u16(val);
+         std::memcpy(&palette_[addr], &v, 2);
+     }
+ }
+ 
+ void Native2D::on_write_oam(u32 addr, u32 size, u32 val) {
+-    addr &= 0x7FFu;
+-    if (size == 4) std::memcpy(&oam_[addr], &val, 4);
+-    else if (size == 2) {
++    if (size == 4) {
++        addr &= 0x7FCu;
++        std::memcpy(&oam_[addr], &val, 4);
++    } else if (size == 2) {
++        addr &= 0x7FEu;
+         const u16 v = u16(val);
+         std::memcpy(&oam_[addr], &v, 2);
+     }
+@@ -746,7 +750,8 @@ void Native2D::on_write_oam(u32 addr, u32 size, u32 val) {
+ 
+ void Native2D::on_write_vram(u32 region, u32 addr, u32 size, u32 val) {
+     auto write_bank = [&](u32 b) {
+-        u8* dst = &vram_[b][addr & kVramMask[b]];
++        const u32 aligned = (size == 4 || size == 2) ? (addr & ~(size - 1u)) : addr;
++        u8* dst = &vram_[b][aligned & kVramMask[b]];
+         if (size == 4) std::memcpy(dst, &val, 4);
+         else if (size == 2) {
+             const u16 v = u16(val);
+@@ -1045,7 +1050,6 @@ void Native2D::draw_sprite_affine(int eng, int line, int num, const u16* a, cons
+ void Native2D::draw_sprite_obj_window(int eng, int line, int num, const u16* a, const ObjState& st,
+                                       ObjLine& out, s32 width, s32 height, s32 boundw, s32 boundh,
+                                       s32 xpos, s32 ypos) {
+-    const u16* oam = reinterpret_cast<const u16*>(&oam_[eng ? 0x400 : 0]);
+     const u32* obj_map = eng ? map_bobj_ : map_aobj_;
+     u8* const* obj_ptr = eng ? ptr_bobj_ : ptr_aobj_;
+     const u32 obj_slot_mask = eng ? 0x7u : 0xFu;
+@@ -1278,7 +1282,6 @@ void Native2D::apply_sprite_mosaic_x(u8 mosw, ObjLine& out) {
+ void Native2D::draw_sprite_bitmap(int eng, int line, int num, const u16* a, const ObjState& st,
+                                   ObjLine& out, s32 width, s32 height, s32 boundw, s32 boundh,
+                                   s32 xpos, s32 ypos) {
+-    const u16* oam = reinterpret_cast<const u16*>(&oam_[eng ? 0x400 : 0]);
+     const u32* obj_map = eng ? map_bobj_ : map_aobj_;
+     u8* const* obj_ptr = eng ? ptr_bobj_ : ptr_aobj_;
+     const u32 obj_slot_mask = eng ? 0x7u : 0xFu;
+diff --git a/runtime/src/runtime.cpp b/runtime/src/runtime.cpp
+index ceecdc5d2a6fdc0dd6038f8c269ab2e3fbe889ce..490316eca3d6b96cf0dd537a6a9c5b8129371249 100644
+--- a/runtime/src/runtime.cpp
++++ b/runtime/src/runtime.cpp
+@@ -407,6 +407,7 @@ RuntimeImpl::RuntimeImpl(std::vector<uint8_t> rom, const GameCode& code, Host& h
+         for (const NitroFile& f : r.files()) rom_spans_.push_back({f.offset, f.offset + f.size, f.path});
+         for (const OverlayEntry& ov : r.overlays9()) {
+             const auto bytes = r.fat_file(ov.file_id);
++            if (bytes.empty()) continue;
+             const u32 off = u32(bytes.data() - r.bytes().data());
+             rom_spans_.push_back({off, off + u32(bytes.size()), "overlay " + std::to_string(ov.id)});
+         }
+@@ -1065,6 +1066,7 @@ RuntimeImpl::~RuntimeImpl() {
+     for (State* s : states_) if (s) s->owner = nullptr;
+     states_.clear();
+     g_runtime_instance = nullptr;
++    melonDS::NtrMainRAMWriteHook = nullptr;
+     if (interp_census_ && !interp_census_path_.empty()) {
+         std::ofstream out(interp_census_path_, std::ios::binary | std::ios::trunc);
+         if (!out) fatal("interpreter census: cannot open output sink");
+@@ -1073,7 +1075,6 @@ RuntimeImpl::~RuntimeImpl() {
+         out.close();
+         if (!out) fatal("interpreter census: output sink write failed");
+         if (nds && nds->InterpreterCensus.ctx == interp_census_.get()) nds->InterpreterCensus = {};
+-    melonDS::NtrMainRAMWriteHook = nullptr;
+     }
+     if (bus_census_) {
+         if (melonDS::NtrBusCensus.origin_depth != 0 || melonDS::NtrBusCensus.dsi_depth != 0)
+@@ -1195,10 +1196,6 @@ void RuntimeImpl::mainram_mark_dirty(u32 addr) {
+     if (page >= 4096) return;
+     mainram_dirty[page >> 3] |= (uint8_t)(1u << (page & 7));
+ }
+-bool RuntimeImpl::mainram_page_dirty(u32 page) const {
+-    if (page >= 4096) return false;
+-    return (mainram_dirty[page >> 3] >> (page & 7)) & 1u;
+-}
+ void RuntimeImpl::mainram_restore_fast_path(u32 addr) {
+     u32 off = addr;
+     if (addr >= 0x02000000u && addr < 0x03000000u) off = addr - 0x02000000u;
+@@ -1207,9 +1204,6 @@ void RuntimeImpl::mainram_restore_fast_path(u32 addr) {
+     if (vpage >= write_pages_.size()) return;
+     if (write_pages_[vpage] == nullptr) write_pages_[vpage] = nds->MainRAM + (off & nds->MainRAMMask);
+ }
+-void RuntimeImpl::mainram_invalidate_fast_path() {
+-    for (u32 a = 0x02000000u; a < 0x03000000u; a += 0x1000u) write_pages_[a >> 12] = nullptr;
+-}
+ 
+ 
+ // ---------------------------------------------------------------------------------------------------------------
+@@ -1815,7 +1809,6 @@ void RuntimeImpl::end_frame() {
+     }
+     nitro::run_frame_hook(&cpu);
+     if (!host.on_frame(frame)) {
+-        quit_ = true;
+         fiber_switch(fibers_[current_fiber_].fiber, root_fiber_);
+     }
+     // The input the host set during on_frame, which ends when the next frame is due: the freshest sample for the
+@@ -2671,7 +2664,9 @@ void RuntimeImpl::do_load(const State& s) {
+     }
+     current_fiber_ = s.current_fiber;
+     cpu = s.cpu;
+-    cpu.lr_ring = fibers_[current_fiber_].lr_ring ? fibers_[current_fiber_].lr_ring.get() : cpu.lr_ring;
++    if (current_fiber_ < fibers_.size() && fibers_[current_fiber_].lr_ring) {
++        cpu.lr_ring = fibers_[current_fiber_].lr_ring.get();
++    }
+     std::memcpy(bank_usr_, s.bank_usr, sizeof bank_usr_);
+     std::memcpy(bank_fiq_, s.bank_fiq, sizeof bank_fiq_);
+     std::memcpy(bank_svc_, s.bank_svc, sizeof bank_svc_);
+diff --git a/runtime/src/runtime_internal.hpp b/runtime/src/runtime_internal.hpp
+index ce54a1ce180c1867150ce86d2a7c11d5d0d75f65..b51c9b44db0e07730e31714c13267b6a42b215ab 100644
+--- a/runtime/src/runtime_internal.hpp
++++ b/runtime/src/runtime_internal.hpp
+@@ -229,8 +229,6 @@ public:
+     uint64_t spu_native_fallback_frames_ = 0;
+     uint64_t spu_native_unsupported_frames_ = 0;
+     uint64_t spu_native_empty_frames_ = 0;
+-    bool spu_native_rollback_triggered_ = false;
+-    bool spu_native_rollback_logged_ = false;
+     std::unique_ptr<class LcdLedger> lcd_ledger_;  // NTR_LCD_LEDGER=<file> timing ledger
+     std::unique_ptr<class SchedLedger> sched_ledger_;  // NTR_SCHED_LEDGER=<file> scheduler ledger
+     // NTR_SCHED=melonds | compare | native (default): who owns event scheduling.
+@@ -273,9 +271,7 @@ public:
+     // States are owned by callers; destroyed states unregister themselves via State::~State (owner pointer).
+     std::vector<State*> states_;
+     void unregister_state(State* s);
+-    bool mainram_page_dirty(u32 page) const;
+     void mainram_restore_fast_path(u32 addr);
+-    void mainram_invalidate_fast_path();
+ 
+     // ---- services for recompiled code ----
+     u32 bus_read32(u32 a) override;
+@@ -396,7 +392,6 @@ private:
+     void do_save(State& s);
+     void do_load(const State& s);
+     Fiber* root_fiber_ = nullptr;
+-    bool quit_ = false;
+     int exit_code_ = 0;
+ 
+     VideoSettings video_;            // in use
+diff --git a/runtime/src/spi.cpp b/runtime/src/spi.cpp
+index b1ab0ed076609d0231973ceec8a90173992283a4..18601b3ba297d3135ac74d8adfcf062b8002aeec 100644
+--- a/runtime/src/spi.cpp
++++ b/runtime/src/spi.cpp
+@@ -72,10 +72,6 @@ void Spi::reset() {
+     }
+ }
+ 
+-void Spi::set_battery_level_okay(bool okay) {
+-    pm_.regs[1] = okay ? 0x00 : 0x01;
+-}
+-
+ void Spi::set_touch_coords(uint16_t x, uint16_t y) {
+     if (!is_dsi_ || tsc_.tsc_mode == 0x00) {
+         tsc_.touch_x = x;
+diff --git a/runtime/src/spi.hpp b/runtime/src/spi.hpp
+index d3dff37c4ac3b6b30d7140a2dd953697fe563fb1..58cce8d27259be93ff318aeaed1ec83710fbb406 100644
+--- a/runtime/src/spi.hpp
++++ b/runtime/src/spi.hpp
+@@ -88,7 +88,6 @@ public:
+ 
+     // Apply external inputs (matching melonDS::TSC/DSi_TSC::SetTouchCoords and PowerMan::SetBatteryLevelOkay).
+     void set_touch_coords(uint16_t x, uint16_t y);
+-    void set_battery_level_okay(bool okay);
+ 
+     // Optional mic sample provider for DS-mode TSC control byte 0x60.
+     void set_last_mic_sample(int16_t sample) { last_mic_sample_ = sample; }
+diff --git a/runtime/src/spi_shadow.cpp b/runtime/src/spi_shadow.cpp
+index cd27bf40ad4c46c5c6eb51102fda75dc0968b1ac..cabffba594fdc669fb0385b41f59265a3b85cff3 100644
+--- a/runtime/src/spi_shadow.cpp
++++ b/runtime/src/spi_shadow.cpp
+@@ -58,10 +58,6 @@ void SpiShadow::set_touch_coords(uint16_t x, uint16_t y) {
+     spi_.set_touch_coords(x, y);
+ }
+ 
+-void SpiShadow::set_battery_level_okay(bool okay) {
+-    spi_.set_battery_level_okay(okay);
+-}
+-
+ void SpiShadow::fail_mismatch(const char* what, uint64_t shadow_val, uint64_t ref_val, const char* context) {
+     mismatches_++;
+     if (!have_first_mismatch_) {
+diff --git a/runtime/src/spi_shadow.hpp b/runtime/src/spi_shadow.hpp
+index 6fe3503bfba7dcc572a37aa2faa9d4ac25088daf..b386fc7625d9b67ef12c5e47a0ffd2d4ddeb2671 100644
+--- a/runtime/src/spi_shadow.hpp
++++ b/runtime/src/spi_shadow.hpp
+@@ -22,7 +22,6 @@ public:
+ 
+     // External input mirrors (called from runtime.cpp where melonDS receives touch coords).
+     void set_touch_coords(uint16_t x, uint16_t y);
+-    void set_battery_level_okay(bool okay);
+ 
+     // Optional fault hook? No, fault injection is done temporarily for gate verification.
+ 
+diff --git a/tests/test_native2d.cpp b/tests/test_native2d.cpp
+index 1671bb1fda587037483c6e54680f21e3642a2b8b..821382d60fa7d0d1af968c50c1649808f904cffa 100644
+--- a/tests/test_native2d.cpp
++++ b/tests/test_native2d.cpp
+@@ -400,6 +400,13 @@ int main() {
+         {"bitmap_mosaic_x", test_bitmap_mosaic_x},
+         {"bitmap_mosaic_y", test_bitmap_mosaic_y},
+         {"arm7_vram_write_flush", test_arm7_vram_write_flush},
++        {"palette_oam_bounds", []() -> Outcome {
++             Fixture f;
++             // End-of-palette/OAM unaligned 32-bit write must not write past buffer or crash.
++             f.native->on_write_palette(0x7FFu, 4, 0x12345678u);
++             f.native->on_write_oam(0x7FEu, 4, 0x12345678u);
++             return Outcome::Pass;
++         }},
+     };
+     int failures = 0;
+     int skips = 0;

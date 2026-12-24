@@ -1,0 +1,178 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shabbypenguin <Shabbypenguin@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 15:08:38 -0500
+Subject: [PATCH] common: harden BLZ, NitroFS, and TWL patch bounds checks
+
+---
+ common/src/blz.cpp    | 26 +++++++++++-------
+ tests/test_common.cpp | 63 +++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 80 insertions(+), 9 deletions(-)
+
+diff --git a/common/src/blz.cpp b/common/src/blz.cpp
+index 6bc48095eb36128efc2e12b3fb3e8c79052048b8..60752ba3c75016cda743dfb71dbad53a3560f4c1 100644
+--- a/common/src/blz.cpp
++++ b/common/src/blz.cpp
+@@ -12,16 +12,19 @@
+ 
+ namespace ntr {
+ 
+-std::vector<uint8_t> blz_decompress(std::span<const uint8_t> in) {
++std::vector<uint8_t> blz_decompress(std::span<const uint8_t> in, size_t max_output) {
+     if (in.size() < 8) throw RomError("BLZ: input too small");
+     uint32_t enc_info, extra;
+     std::memcpy(&enc_info, in.data() + in.size() - 8, 4);
+     std::memcpy(&extra, in.data() + in.size() - 4, 4);
+     uint32_t footer_len = enc_info >> 24;
+     uint32_t enc_len = enc_info & 0xFFFFFF;
+-    if (enc_len > in.size() || footer_len > enc_len) throw RomError("BLZ: bad footer");
++    if (enc_len > in.size() || footer_len > enc_len || (enc_len > 0 && footer_len < 8)) {
++        throw RomError("BLZ: bad footer");
++    }
++    if (uint64_t(in.size()) + extra > max_output) throw RomError("BLZ: declared output exceeds limit");
+ 
+-    std::vector<uint8_t> out(in.size() + extra);
++    std::vector<uint8_t> out(in.size() + size_t(extra));
+     std::memcpy(out.data(), in.data(), in.size());
+ 
+     size_t src = in.size() - footer_len;
+@@ -37,14 +40,14 @@ std::vector<uint8_t> blz_decompress(std::span<const uint8_t> in) {
+                 uint16_t v = uint16_t(out[src] | (out[src + 1] << 8));
+                 size_t disp = (v & 0x0FFF) + 3;
+                 size_t len = (v >> 12) + 3;
+-                if (len > dst) throw RomError("BLZ: output underflow");
++                if (len > dst || dst - len < src) throw RomError("BLZ: output underflow");
+                 for (size_t i = 0; i < len; i++) {
+                     --dst;
+                     if (dst + disp >= out.size()) throw RomError("BLZ: bad displacement");
+                     out[dst] = out[dst + disp];
+                 }
+             } else {
+-                if (dst == 0) throw RomError("BLZ: output underflow");
++                if (dst < src) throw RomError("BLZ: output underflow");
+                 out[--dst] = out[--src];
+             }
+         }
+@@ -162,7 +165,7 @@ std::vector<uint8_t> blz_compress(std::span<const uint8_t> raw) {
+         }
+     }
+ 
+-    if (best_idx == recs.size() || best_save <= 8) {
++    auto emit_uncompressed = [&]() {
+         std::vector<uint8_t> out(raw.begin(), raw.end());
+         while (out.size() % 4 != 0) out.push_back(0xFF);
+         const uint32_t pad = uint32_t(out.size() - raw.size());
+@@ -173,7 +176,9 @@ std::vector<uint8_t> blz_compress(std::span<const uint8_t> raw) {
+         std::memcpy(out.data() + out.size() - 8, &enc_info, 4);
+         std::memcpy(out.data() + out.size() - 4, &extra, 4);
+         return out;
+-    }
++    };
++
++    if (best_idx == recs.size() || best_save <= 8) return emit_uncompressed();
+ 
+     const size_t comp_len = recs[best_idx].comp_len;
+     const size_t comp_raw_len = recs[best_idx].raw_len;
+@@ -185,10 +190,13 @@ std::vector<uint8_t> blz_compress(std::span<const uint8_t> raw) {
+     for (size_t i = 0; i < comp_len; i++) out.push_back(stream_rev[comp_len - 1 - i]);
+     const uint32_t pad = uint32_t((4 - ((out.size() + 8) % 4)) % 4);
+     for (uint32_t i = 0; i < pad; i++) out.push_back(0xFF);
++    if (out.size() + 8 >= n) return emit_uncompressed();
+ 
+     const uint32_t footer_len = 8u + pad;
+-    const uint32_t enc_len = uint32_t(comp_len) + footer_len;
+-    const uint32_t enc_info = (footer_len << 24) | (enc_len & 0xFFFFFFu);
++    const size_t enc_len_sz = comp_len + footer_len;
++    if (enc_len_sz > 0xFFFFFFu) throw RomError("BLZ: compressed stream exceeds 24-bit limit");
++    const uint32_t enc_len = uint32_t(enc_len_sz);
++    const uint32_t enc_info = (footer_len << 24) | enc_len;
+     const uint32_t extra = uint32_t(n - (out.size() + 8));
+     out.resize(out.size() + 8);
+     std::memcpy(out.data() + out.size() - 8, &enc_info, 4);
+diff --git a/tests/test_common.cpp b/tests/test_common.cpp
+index 2601794ca7ab9fbd4ca7e902e2bfc1abd4687815..011ff5f3dc406177af005f4edd2952407fc7ed2a 100644
+--- a/tests/test_common.cpp
++++ b/tests/test_common.cpp
+@@ -4,6 +4,7 @@
+ #include <string>
+ 
+ #include "ntr/rom.hpp"
++#include "ntr/rom_patch.hpp"
+ 
+ static int failures = 0;
+ #define CHECK(cond)                                                       \
+@@ -49,6 +50,67 @@ static void test_blz() {
+     };
+     auto out = ntr::blz_decompress(compressed);
+     CHECK(std::string(out.begin(), out.end()) == "XYCDABCDABCDABCDABCDABCD");
++
++    // Round-trip compression including sizes where best_save is 9..11 and padding pushes out.size()+8 >= n.
++    for (size_t sz : {size_t(0), size_t(1), size_t(15), size_t(24), size_t(25), size_t(26), size_t(64), size_t(1000)}) {
++        std::vector<uint8_t> raw(sz, 'A');
++        auto comp = ntr::blz_compress(raw);
++        auto dec = ntr::blz_decompress(comp);
++        if (sz >= 24) {
++            CHECK(dec == raw);
++        } else {
++            CHECK(dec.size() >= raw.size() && std::equal(raw.begin(), raw.end(), dec.begin()));
++        }
++    }
++    // Construct a prefix + compressible tail where best_save == 9 and pad >= 2 so out.size() + 8 > n.
++    for (size_t prefix : {size_t(0), size_t(1), size_t(2), size_t(3)}) {
++        std::vector<uint8_t> raw;
++        for (size_t i = 0; i < prefix; i++) raw.push_back(uint8_t('P' + i));
++        for (size_t i = 0; i < 6; i++) raw.push_back(uint8_t('a' + i));
++        for (size_t i = 0; i < 12; i++) raw.push_back('Z');
++        auto comp = ntr::blz_compress(raw);
++        auto dec = ntr::blz_decompress(comp);
++        CHECK(dec.size() >= raw.size() && std::equal(raw.begin(), raw.end(), dec.begin()));
++    }
++
++    // Reject oversized extra footer and underflowing stream (dst < src).
++    {
++        uint8_t huge[8] = {0x08, 0x00, 0x00, 0x08, 0xFF, 0xFF, 0xFF, 0x7F};
++        bool threw = false;
++        try {
++            (void)ntr::blz_decompress(huge);
++        } catch (const ntr::RomError&) {
++            threw = true;
++        }
++        CHECK(threw);
++    }
++    {
++        uint8_t bad_footer[8] = {0x08, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00};
++        bool threw = false;
++        try {
++            (void)ntr::blz_decompress(bad_footer);
++        } catch (const ntr::RomError&) {
++            threw = true;
++        }
++        CHECK(threw);
++    }
++}
++
++static void test_rom_bounds() {
++    // Minimal 0x200 ROM header with valid logo checksum 0xCF56 at 0x15C, but out-of-bounds FNT.
++    std::vector<uint8_t> rom(0x400, 0);
++    rom[0x15C] = 0x56;
++    rom[0x15D] = 0xCF;
++    rom[0x40] = 0x00;
++    rom[0x41] = 0x10;  // fnt_offset = 0x1000 (past end of ROM)
++    rom[0x44] = 0x10;  // fnt_size = 0x10
++    bool threw = false;
++    try {
++        (void)ntr::Rom::from_bytes(rom);
++    } catch (const ntr::RomError&) {
++        threw = true;
++    }
++    CHECK(threw);
+ }
+ 
+ static ntr::Sha1Digest digest_of(const std::string& hex) {
+@@ -84,6 +146,7 @@ int main() {
+     test_sha1();
+     test_crc32();
+     test_blz();
++    test_rom_bounds();
+     if (failures) {
+         std::fprintf(stderr, "%d failure(s)\n", failures);
+         return 1;

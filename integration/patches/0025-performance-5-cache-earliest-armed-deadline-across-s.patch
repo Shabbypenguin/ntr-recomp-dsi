@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shabbypenguin <Shabbypenguin@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 15:54:29 -0500
+Subject: [PATCH] Performance 5: cache earliest armed deadline across scheduler
+ queries
+
+---
+ runtime/src/sched.cpp        | 16 +++++++++++-----
+ runtime/src/sched.hpp        |  2 ++
+ runtime/tests/test_sched.cpp |  9 +++++++++
+ 3 files changed, 22 insertions(+), 5 deletions(-)
+
+diff --git a/runtime/src/sched.cpp b/runtime/src/sched.cpp
+index 0616807ee608ab3a462de62941ebc41975cb81a9..4ad26d39e409e770fc9eb9fc8e114c90c59dc509 100644
+--- a/runtime/src/sched.cpp
++++ b/runtime/src/sched.cpp
+@@ -11,6 +11,7 @@ void Sched::reset() {
+         slots_[i].param = 0;
+     }
+     mask_ = 0;
++    min_event_ = UINT64_MAX;
+     sys_timestamp_ = 0;
+ }
+ 
+@@ -53,6 +54,7 @@ Sched::Armed Sched::schedule(uint32_t id, bool periodic, int32_t delay, uint32_t
+     e.funcid = funcid;
+     e.param = param;
+     mask_ |= (1u << id);
++    if (e.timestamp < min_event_) min_event_ = e.timestamp;
+ 
+     r.armed = true;
+     r.deadline = e.timestamp;
+@@ -65,20 +67,23 @@ void Sched::cancel(uint32_t id) {
+     // (c) the deadline is deliberately left alone: a periodic event that is cancelled and re-armed
+     // continues on its old phase.
+     mask_ &= ~(1u << id);
++    if (slots_[id].timestamp == min_event_) refresh_min();
+ }
+ 
+-uint64_t Sched::next_target(uint64_t sys_timestamp) const {
+-    uint64_t min_event = UINT64_MAX;
++void Sched::refresh_min() {
++    min_event_ = UINT64_MAX;
+ 
+     // A restored mask may contain bits beyond the supported event slots.
+     for (uint32_t mask = mask_ & ((1u << kMaxEvents) - 1); mask; mask &= mask - 1) {
+         const auto i = std::countr_zero(mask);
+-        if (slots_[i].timestamp < min_event) min_event = slots_[i].timestamp;
++        if (slots_[i].timestamp < min_event_) min_event_ = slots_[i].timestamp;
+     }
++}
+ 
++uint64_t Sched::next_target(uint64_t sys_timestamp) const {
+     // (g) run at most kMaxIterationCycles, unless an event falls due within the margin beyond it.
+     const uint64_t max = sys_timestamp + kMaxIterationCycles;
+-    if (min_event < max + kIterationCycleMargin) return min_event;
++    if (min_event_ < max + kIterationCycleMargin) return min_event_;
+     return max;
+ }
+ 
+@@ -109,7 +114,7 @@ bool Sched::Pass::next(Dispatch& out) {
+         Slot& e = s.slots_[id];
+         if (e.timestamp > s.sys_timestamp_) continue;
+ 
+-        s.mask_ &= ~(1u << id);
++        s.cancel(id);
+         out.id = id;
+         out.funcid = e.funcid;
+         out.param = e.param;
+@@ -144,6 +149,7 @@ void Sched::load(const uint64_t* deadlines, const uint32_t* funcids, const uint3
+         slots_[i].param = params[i];
+     }
+     mask_ = mask;
++    refresh_min();
+ }
+ 
+ }  // namespace ntr
+diff --git a/runtime/src/sched.hpp b/runtime/src/sched.hpp
+index b22b3426f4d615c26dfcd73195c12a3147e7957f..a47abd7049bbb91e0e72b6304c8541a8c66da3a0 100644
+--- a/runtime/src/sched.hpp
++++ b/runtime/src/sched.hpp
+@@ -127,6 +127,8 @@ private:
+     };
+ 
+     Slot slots_[kMaxEvents] {};
++    void refresh_min();
++    uint64_t min_event_ = UINT64_MAX;  // derived from armed slots, never serialized
+     uint32_t mask_ = 0;
+     uint64_t sys_timestamp_ = 0;
+ };
+diff --git a/runtime/tests/test_sched.cpp b/runtime/tests/test_sched.cpp
+index 2bdf2b235f225efc3a709debc614c27024256e35..82a3151448b1dd6877b078c9272b87912e7018c8 100644
+--- a/runtime/tests/test_sched.cpp
++++ b/runtime/tests/test_sched.cpp
+@@ -239,6 +239,15 @@ void test_g_target_clamp_and_margin() {
+     s.schedule(7, false, 40, 0, 0, 0, now, now);
+     s.schedule(2, false, 20, 0, 0, 0, now, now);
+     CHECK(s.next_target(now) == now + 20);
++    s.schedule(24, false, 20, 0, 0, 0, now, now);
++    s.cancel(2);
++    CHECK(s.next_target(now) == now + 20);
++    Sched::Dispatch event;
++    auto pass = s.begin_pass(now + 20);
++    CHECK(pass.next(event) && event.id == 24);
++    CHECK(s.next_target(now) == now + 40);
++    s.reset();
++    CHECK(s.next_target(now) == now + Sched::kMaxIterationCycles);
+ }
+ 
+ // (h) The savestate layout is the deadline, funcid and param of every id in id order, then the

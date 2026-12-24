@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shabbypenguin <Shabbypenguin@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 22:09:49 -0500
+Subject: [PATCH] interp: generic on_interpreted hook
+
+---
+ runtime/include/ntr/interp_hook.hpp | 14 ++++++++++++++
+ runtime/src/runtime.cpp             | 16 ++++++++++++++++
+ 2 files changed, 30 insertions(+)
+ create mode 100644 runtime/include/ntr/interp_hook.hpp
+
+diff --git a/runtime/include/ntr/interp_hook.hpp b/runtime/include/ntr/interp_hook.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..40a62040018def9ade12e66392b24d549c69978f
+--- /dev/null
++++ b/runtime/include/ntr/interp_hook.hpp
+@@ -0,0 +1,14 @@
++#pragma once
++// Code with no recompiled function runs in the interpreter, and so does everything it calls, where the module's hooks
++// do not fire. A game registers one address here to be told when the interpreter reaches it.
++#include <cstdint>
++
++struct NtrCpu;
++
++namespace ntr {
++
++// `fn` is called whenever the interpreter reaches `pc`, with r0 as the guest has it. `fn` must only read.
++// `pc` 0: none. One hook per process.
++void on_interpreted(uint32_t pc, void (*fn)(::NtrCpu*));
++
++}  // namespace ntr
+diff --git a/runtime/src/runtime.cpp b/runtime/src/runtime.cpp
+index f1266b199327f95d3f17c88308133b18a2ef9be7..24345f25452710e2aeb0b47d182cc7fa85192837 100644
+--- a/runtime/src/runtime.cpp
++++ b/runtime/src/runtime.cpp
+@@ -26,6 +26,7 @@
+ #include "GPU_Soft.h"
+ #include "NDSCart.h"
+ #include "native2d.hpp"
++#include "ntr/interp_hook.hpp"
+ #include "ntr/log_redaction.hpp"
+ #include "arm7core.hpp"
+ #include "Wifi.h"
+@@ -44,6 +45,17 @@
+ 
+ namespace ntr {
+ 
++namespace {
++// on_interpreted (one game per process).
++uint32_t g_interp_pc = 0;
++void (*g_interp_fn)(NtrCpu*) = nullptr;
++}  // namespace
++
++void on_interpreted(uint32_t pc, void (*fn)(NtrCpu*)) {
++    g_interp_pc = pc;
++    g_interp_fn = fn;
++}
++
+ using melonDS::CPUExecuteMode;
+ 
+ namespace {
+@@ -2297,6 +2309,10 @@ void RuntimeImpl::interpret(u32 target, u32 stop) {
+     for (;;) {
+         const u32 pc = pc_of();
+         if (pc == stop && arm.R[13] >= stop_sp) break;
++        if (pc == g_interp_pc && g_interp_fn) {
++            cpu.r[0] = arm.R[0];  // (the whole register file is stored back when the interpreter leaves)
++            g_interp_fn(&cpu);
++        }
+         if ((arm.CPSR & 0x1F) != (ctrl & 0x1F) || pc >= 0xFFFF0000u) {
+             store();
+             dump_state();

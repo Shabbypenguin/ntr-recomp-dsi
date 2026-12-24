@@ -1,0 +1,21 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shabbypenguin <Shabbypenguin@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 22:15:48 -0500
+Subject: [PATCH] build: compile modcrypt as its own DSi source
+
+---
+ runtime/CMakeLists.txt | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/runtime/CMakeLists.txt b/runtime/CMakeLists.txt
+index 5a22c1d0ff51c88dd5bddbc3a0d152ff4d5dd1ef..8de954ce23574997c5b2835d127bf7cead315a31 100644
+--- a/runtime/CMakeLists.txt
++++ b/runtime/CMakeLists.txt
+@@ -31,6 +31,7 @@ add_library(ntr_runtime STATIC
+   src/swi.cpp
+   src/dsi_swi.cpp
+   src/dsi_console.cpp
++  src/modcrypt.cpp
+   src/vnand.cpp
+   src/dsiware_boot.cpp
+   src/third_party_aes/aes.c

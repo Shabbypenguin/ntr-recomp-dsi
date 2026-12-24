@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shabbypenguin <Shabbypenguin@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 11:00:12 -0500
+Subject: [PATCH] feat(netplay): latency, sync and diagnostics batch (direct
+ default on, dual-path send, clock sync, send thread, socket tuning,
+ desync/hold/frame diagnostics, panic clean stop, docs)
+
+---
+ runtime/src/diag.hpp        |  8 +++++++-
+ runtime/src/runtime.cpp     | 22 ++++++++++++++++++++--
+ runtime/tests/diag_stub.cpp |  1 +
+ 3 files changed, 28 insertions(+), 3 deletions(-)
+
+diff --git a/runtime/src/diag.hpp b/runtime/src/diag.hpp
+index 84b4590e63197520d30cb3650c92667c59b22457..879bea7b795908dbb9de1f7dd66f01d4534f19ea 100644
+--- a/runtime/src/diag.hpp
++++ b/runtime/src/diag.hpp
+@@ -1,13 +1,19 @@
+ #pragma once
+ 
++#include <cstdint>
++
+ // The two diagnostics every layer is allowed to reach for, split out of runtime_internal.hpp so a
+ // pure model (ntr::Rtc and friends) can report a violated invariant without pulling in RecompNDS --
+ // and with it ntr/recomp.h and melonDS's GPU.h, neither of which exists in the ROM-free test build.
+-// runtime.cpp defines both; the ROM-free test target gets runtime/tests/diag_stub.cpp instead.
++// runtime.cpp defines the diagnostics; the ROM-free test target gets runtime/tests/diag_stub.cpp.
+ 
+ namespace ntr {
+ 
+ [[noreturn]] void fatal(const char* fmt, ...);
+ void log(const char* fmt, ...);
++void set_fatal_hook(void (*hook)(const char* safe_msg, bool guest_panic));
++inline bool is_guest_panic(uint32_t pc, uint32_t cpsr) {
++    return pc == 0xFFFF0004u || ((cpsr & 0x1Fu) == 0x1Bu && pc >= 0xFFFF0000u);
++}
+ 
+ }  // namespace ntr
+diff --git a/runtime/src/runtime.cpp b/runtime/src/runtime.cpp
+index 490316eca3d6b96cf0dd537a6a9c5b8129371249..0eac0f8a21cd422ba4ce1930699c2d56a8e39cbd 100644
+--- a/runtime/src/runtime.cpp
++++ b/runtime/src/runtime.cpp
+@@ -137,6 +137,11 @@ void interpreter_census_execute(void* ctx, u32 cpu, u32 entry_pc, u64 instructio
+ static Host* g_diag_host = nullptr;
+ static std::string g_diag_dir;   // where ntr-fatal.log goes; empty means the working directory
+ static std::mutex g_diag_mutex;  // melonDS makes threads, and the sink is a frontend's file
++static std::atomic<void (*)(const char*, bool)> g_fatal_hook{nullptr};
++
++void set_fatal_hook(void (*hook)(const char*, bool)) {
++    g_fatal_hook.store(hook, std::memory_order_release);
++}
+ 
+ void set_diag_sink(Host* host, const std::string& dir) {
+     std::lock_guard<std::mutex> lock(g_diag_mutex);
+@@ -178,7 +183,7 @@ void log(const char* fmt, ...) {
+     diag_sink(safe.c_str());
+ }
+ 
+-[[noreturn]] void fatal(const char* fmt, ...) {
++[[noreturn]] static void fatal_with_kind(bool guest_panic, const char* fmt, ...) {
+     char msg[512];
+     va_list ap;
+     va_start(ap, fmt);
+@@ -214,9 +219,19 @@ void log(const char* fmt, ...) {
+             std::fclose(f);
+         }
+     }
++    if (auto hook = g_fatal_hook.load(std::memory_order_acquire)) hook(safe.c_str(), guest_panic);
+     std::abort();
+ }
+ 
++[[noreturn]] void fatal(const char* fmt, ...) {
++    va_list ap;
++    va_start(ap, fmt);
++    char msg[512];
++    std::vsnprintf(msg, sizeof msg, fmt, ap);
++    va_end(ap);
++    fatal_with_kind(false, "%s", msg);
++}
++
+ static bool is_token(u32 pc) { return (pc & kFiberTokenMask) == kFiberTokenBase; }
+ 
+ static constexpr int kWrtraceMaxPages = 32;
+@@ -2285,7 +2300,10 @@ void RuntimeImpl::interpret(u32 target, u32 stop) {
+             log("  cp15 control %08x, PU data rw %08x, regions:", arm.CP15Control, arm.PU_DataRW);
+             for (u32 r : arm.PU_Region) log(" %08x", r);
+             log("\n");
+-            fatal("interpreter left guest code at %08x (cpsr %08x), started at %08x", pc, arm.CPSR, target);
++            const bool panic = is_guest_panic(pc, arm.CPSR);
++            if (panic) log("game stopped itself: undefined instruction at %08x (%s) — the game's own error check, often after an online desync\n",
++                           pc, (arm.CPSR & 0x20) ? "Thumb" : "ARM");
++            fatal_with_kind(panic, "interpreter left guest code at %08x (cpsr %08x), started at %08x", pc, arm.CPSR, target);
+         }
+         const u64 saved_target = nds->ARM9Target;
+         nds->ARM9Target = nds->ARM9Timestamp + 1;
+diff --git a/runtime/tests/diag_stub.cpp b/runtime/tests/diag_stub.cpp
+index c9cf84b1085cc45347c9fb2e976efd6f53b38c4b..c220e971c46699860d27be3087cf4c4e3ecf2497 100644
+--- a/runtime/tests/diag_stub.cpp
++++ b/runtime/tests/diag_stub.cpp
+@@ -9,6 +9,7 @@
+ 
+ namespace ntr {
+ 
++void set_fatal_hook(void (*)(const char*, bool)) {}
+ void fatal(const char* fmt, ...) {
+     std::fputs("fatal: ", stderr);
+     va_list ap;

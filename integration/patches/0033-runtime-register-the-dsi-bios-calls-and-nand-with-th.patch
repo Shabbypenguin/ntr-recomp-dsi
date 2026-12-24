@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shabbypenguin <Shabbypenguin@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 22:15:47 -0500
+Subject: [PATCH] runtime: register the DSi BIOS calls and NAND with the DS
+ layer
+
+---
+ runtime/CMakeLists.txt  | 1 +
+ runtime/src/runtime.cpp | 3 +++
+ 2 files changed, 4 insertions(+)
+
+diff --git a/runtime/CMakeLists.txt b/runtime/CMakeLists.txt
+index 9c084a1c705f3f58a5be0a7d900593733e1885cd..5a22c1d0ff51c88dd5bddbc3a0d152ff4d5dd1ef 100644
+--- a/runtime/CMakeLists.txt
++++ b/runtime/CMakeLists.txt
+@@ -30,6 +30,7 @@ add_library(ntr_runtime STATIC
+   src/interp_census.cpp
+   src/swi.cpp
+   src/dsi_swi.cpp
++  src/dsi_console.cpp
+   src/vnand.cpp
+   src/dsiware_boot.cpp
+   src/third_party_aes/aes.c
+diff --git a/runtime/src/runtime.cpp b/runtime/src/runtime.cpp
+index 7cf3376ae0a9d35e614ab6c5941814e6283ed375..7d045401435ad70ae619ce47e4bf5b38dccfd9f8 100644
+--- a/runtime/src/runtime.cpp
++++ b/runtime/src/runtime.cpp
+@@ -26,6 +26,7 @@
+ #include "GPU_Soft.h"
+ #include "NDSCart.h"
+ #include "native2d.hpp"
++#include "dsi_console.hpp"
+ #include "mainram_mirror.hpp"
+ #include "ntr/interp_hook.hpp"
+ #include "ntr/log_redaction.hpp"
+@@ -510,6 +511,8 @@ RuntimeImpl::RuntimeImpl(std::vector<uint8_t> rom, const GameCode& code, Host& h
+     }
+     // DSiWare: the title lives on the console's NAND (its files and public.sav are read from there), so it gets a
+     // virtual one built around the ROM (vnand.cpp); the save is public.sav instead of cartridge save memory.
++    dsi::install_bios_swis();
++    vnand::install_virtual_file();
+     const bool dsiware = vnand::init(rom, options.save_data);
+     if (dsiware) {
+         const melonDS::DSi_NAND::DSiKey no_es_key{};  // only for installing titles (ES), which never happens here
