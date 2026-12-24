@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shabbypenguin <Shabbypenguin@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 11:10:18 -0500
+Subject: [PATCH] feat(netplay): second batch (audio buffer hint, page-compare
+ state load, audited log repeat, pacing delays, harness metrics)
+
+---
+ runtime/src/runtime.cpp          | 24 +++++++++++++++++++++---
+ runtime/src/runtime_internal.hpp |  3 ++-
+ 2 files changed, 23 insertions(+), 4 deletions(-)
+
+diff --git a/runtime/src/runtime.cpp b/runtime/src/runtime.cpp
+index 0eac0f8a21cd422ba4ce1930699c2d56a8e39cbd..8cb5088b8bbe8048395e46593006b70cb73764a7 100644
+--- a/runtime/src/runtime.cpp
++++ b/runtime/src/runtime.cpp
+@@ -2533,8 +2533,22 @@ void mainram_save_slot(Runtime::State& s, const std::vector<Runtime::State*>& st
+ 
+ void mainram_load_slot(const Runtime::State& s, const std::vector<Runtime::State*>& states,
+                        std::array<uint8_t, 512>& dirty9, std::array<uint8_t, 512>* dirty7,
+-                       uint8_t* ram, size_t ram_size) {
+-    std::memcpy(ram, s.mainram.data(), ram_size);
++                       uint8_t* ram, size_t ram_size,
++                       size_t* pages_total, size_t* pages_copied) {
++    // Restore Main RAM page by page: compare each 4 KB page with memcmp first and copy only
++    // when it differs, so a load that leaves most pages unchanged skips their copy.
++    // A trailing partial page cannot be compared and is always copied.
++    const size_t pages = ram_size / 4096;
++    if (pages_total) *pages_total = pages;
++    if (pages_copied) *pages_copied = 0;
++    for (size_t p = 0; p < pages; p++) {
++        uint8_t* dst = ram + p * 4096;
++        const uint8_t* src = s.mainram.data() + p * 4096;
++        if (std::memcmp(dst, src, 4096) == 0) continue;
++        std::memcpy(dst, src, 4096);
++        if (pages_copied) (*pages_copied)++;
++    }
++    if (ram_size % 4096 != 0) std::memcpy(ram + pages * 4096, s.mainram.data() + pages * 4096, ram_size % 4096);
+     // Loading replaces all of Main RAM and clears the live dirty bitmaps. Any other registered
+     // slot may hold pages written on the abandoned timeline that this replay never touches again;
+     // mark them for a full copy on their next save so stale writes cannot be restored later.
+@@ -2626,8 +2640,9 @@ void RuntimeImpl::do_load(const State& s) {
+     // MainRAM (16 MiB) is ours: restore it before melonDS's DoSavestate runs, so anything it restores that reads
+     // guest memory sees the restored contents. Copy in place; page tables/DMA/JIT fastmem point into this allocation.
+     if (s.mainram.size() != nds->MainRAMMaxSize) fatal("rollback: main RAM buffer size mismatch on load (%zu vs %u)", s.mainram.size(), nds->MainRAMMaxSize);
++    size_t load_pages_total = 0, load_pages_copied = 0;
+     mainram_load_slot(s, states_, mainram_dirty, arm7_ ? &arm7_->mainram_dirty : nullptr,
+-                      nds->MainRAM, nds->MainRAMMaxSize);
++                      nds->MainRAM, nds->MainRAMMaxSize, &load_pages_total, &load_pages_copied);
+     {
+         // The ARM9's timing table (1M entries) would be rebuilt up to four times by a load; it only changes if the
+         // memory timing registers, the protection unit or the clock speed do. Rebuilds are put off and done once.
+@@ -2709,6 +2724,9 @@ void RuntimeImpl::do_load(const State& s) {
+     if (spu_shadow_ && !s.spu_shadow_state.empty()) spu_shadow_->load_state(s.spu_shadow_state.data(), s.spu_shadow_state.size());
+     if (!s.spu_out_state.empty()) spu_out_.load_state(s.spu_out_state.data(), s.spu_out_state.size());
+     state_restored_ = true;
++    // Load instrumentation: total load time plus how many of the 4 KB Main RAM pages
++    // actually had to be copied back (identical pages are skipped).
++    log("state: load %.2f ms, pages copied %d/%d\n", ms_since(t0), (int)load_pages_copied, (int)load_pages_total);
+     if (trace) log("state load: %.2f ms\n", ms_since(t0));
+ }
+ 
+diff --git a/runtime/src/runtime_internal.hpp b/runtime/src/runtime_internal.hpp
+index b51c9b44db0e07730e31714c13267b6a42b215ab..566cf8f69f286e142a9a6ff9db390e56fa5f78a9 100644
+--- a/runtime/src/runtime_internal.hpp
++++ b/runtime/src/runtime_internal.hpp
+@@ -161,7 +161,8 @@ void mainram_save_slot(Runtime::State& s, const std::vector<Runtime::State*>& st
+                        const uint8_t* ram, size_t ram_size);
+ void mainram_load_slot(const Runtime::State& s, const std::vector<Runtime::State*>& states,
+                        std::array<uint8_t, 512>& dirty9, std::array<uint8_t, 512>* dirty7,
+-                       uint8_t* ram, size_t ram_size);
++                       uint8_t* ram, size_t ram_size,
++                       size_t* pages_total = nullptr, size_t* pages_copied = nullptr);
+ 
+ // Internal virtual NAND persistence-ack and rollback overlay helpers (implemented in vnand.cpp).
+ namespace vnand {
