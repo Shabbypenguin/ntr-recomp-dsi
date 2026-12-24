@@ -1,0 +1,263 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shabbypenguin <Shabbypenguin@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 15:23:20 -0500
+Subject: [PATCH] rollback(T27): dirty-page state restore + opt-in
+ NTR_RB_VERIFY full compare
+
+---
+ runtime/src/runtime.cpp             | 98 ++++++++++++++++++++++++-----
+ runtime/src/runtime_internal.hpp    |  3 +-
+ runtime/tests/test_sched_shadow.cpp | 41 ++++++++++++
+ 3 files changed, 124 insertions(+), 18 deletions(-)
+
+diff --git a/runtime/src/runtime.cpp b/runtime/src/runtime.cpp
+index 848550b3399fa3b16b0f7e69a6060e26b8dc6403..f1266b199327f95d3f17c88308133b18a2ef9be7 100644
+--- a/runtime/src/runtime.cpp
++++ b/runtime/src/runtime.cpp
+@@ -6,6 +6,7 @@
+ // IRQs are delivered by emulating the BIOS IRQ entry at a high level on top of the recompiled game handler.
+ #include <algorithm>
+ #include <atomic>
++#include <bit>
+ #include <cstdarg>
+ #include <cstdio>
+ #include <set>
+@@ -1592,8 +1593,10 @@ void RuntimeImpl::advance() {
+ void RuntimeImpl::end_frame() {
+     melonDS::NDS& n = *nds;
+     frames_++;
+-    if (options.debug_low_hp_value >= 0 && options.debug_low_hp_value <= 255)
++    if (options.debug_low_hp_value >= 0 && options.debug_low_hp_value <= 255) {
+         n.MainRAM[0x012C600u] = static_cast<u8>(options.debug_low_hp_value);
++        mainram_mark_dirty(0x012C600u);
++    }
+     g_wrtrace_frame = frames_;
+     if (bus_census_) bus_census_->set_frame(frames_);
+     // Catches a mapping register that moved without any tapped function running, i.e. a hole in the
+@@ -2534,21 +2537,62 @@ void mainram_save_slot(Runtime::State& s, const std::vector<Runtime::State*>& st
+ void mainram_load_slot(const Runtime::State& s, const std::vector<Runtime::State*>& states,
+                        std::array<uint8_t, 512>& dirty9, std::array<uint8_t, 512>* dirty7,
+                        uint8_t* ram, size_t ram_size,
+-                       size_t* pages_total, size_t* pages_copied) {
+-    // Restore Main RAM page by page: compare each 4 KB page with memcmp first and copy only
+-    // when it differs, so a load that leaves most pages unchanged skips their copy.
+-    // A trailing partial page cannot be compared and is always copied.
++                       size_t* pages_total, size_t* pages_copied,
++                       size_t* pages_checked) {
++    // Restore Main RAM page by page. When this state is registered and not invalidated by a full
++    // reload (mainram_full == false), every page written since it was saved is recorded in
++    // s.mainram_dirty_since (accumulated by intervening mainram_save_slot calls) OR live dirty9/dirty7.
++    // Scan only those dirty pages and skip clean pages without reading 32 MiB.
++    // Otherwise fall back to comparing every 4 KiB page. A trailing partial page is always copied.
+     const size_t pages = ram_size / 4096;
+     if (pages_total) *pages_total = pages;
+     if (pages_copied) *pages_copied = 0;
+-    for (size_t p = 0; p < pages; p++) {
+-        uint8_t* dst = ram + p * 4096;
+-        const uint8_t* src = s.mainram.data() + p * 4096;
+-        if (std::memcmp(dst, src, 4096) == 0) continue;
+-        std::memcpy(dst, src, 4096);
+-        if (pages_copied) (*pages_copied)++;
++    if (pages_checked) *pages_checked = 0;
++    const bool registered = (std::find(states.begin(), states.end(), &s) != states.end());
++    if (!s.mainram_full && registered) {
++        const size_t bytes = std::min<size_t>((pages + 7) / 8, 512);
++        for (size_t b = 0; b < bytes; b++) {
++            uint8_t mask = uint8_t(s.mainram_dirty_since[b] | dirty9[b]);
++            if (dirty7) mask = uint8_t(mask | (*dirty7)[b]);
++            while (mask) {
++                const unsigned bit = unsigned(std::countr_zero(mask));
++                mask = uint8_t(mask & (mask - 1));
++                const size_t p = b * 8 + bit;
++                if (p >= pages) break;
++                if (pages_checked) (*pages_checked)++;
++                uint8_t* dst = ram + p * 4096;
++                const uint8_t* src = s.mainram.data() + p * 4096;
++                if (std::memcmp(dst, src, 4096) == 0) continue;
++                std::memcpy(dst, src, 4096);
++                if (pages_copied) (*pages_copied)++;
++            }
++        }
++    } else {
++        for (size_t p = 0; p < pages; p++) {
++            if (pages_checked) (*pages_checked)++;
++            uint8_t* dst = ram + p * 4096;
++            const uint8_t* src = s.mainram.data() + p * 4096;
++            if (std::memcmp(dst, src, 4096) == 0) continue;
++            std::memcpy(dst, src, 4096);
++            if (pages_copied) (*pages_copied)++;
++        }
+     }
+     if (ram_size % 4096 != 0) std::memcpy(ram + pages * 4096, s.mainram.data() + pages * 4096, ram_size % 4096);
++    // Optional debug safety net for writes which bypass the RAM dirty hooks. Keep this
++    // full-image comparison entirely opt-in: rollback's normal path remains page-scoped.
++    static uint64_t verify_checks = 0;
++    static bool mismatch_logged = false;
++    const char* verify = std::getenv("NTR_RB_VERIFY");
++    if (verify && verify[0] == '1') {
++        ++verify_checks;
++        if (ram_size && std::memcmp(ram, s.mainram.data(), ram_size) != 0 && !mismatch_logged) {
++            size_t offset = 0;
++            while (offset < ram_size && ram[offset] == s.mainram[offset]) ++offset;
++            log("state load verify: mismatch at 0x%zX (page %zu) — dirty tracking missed a write (check %llu)\n",
++                offset, offset / 4096, static_cast<unsigned long long>(verify_checks));
++            mismatch_logged = true;
++        }
++    }
+     // Loading replaces all of Main RAM and clears the live dirty bitmaps. Any other registered
+     // slot may hold pages written on the abandoned timeline that this replay never touches again;
+     // mark them for a full copy on their next save so stale writes cannot be restored later.
+@@ -2640,9 +2684,11 @@ void RuntimeImpl::do_load(const State& s) {
+     // MainRAM (16 MiB) is ours: restore it before melonDS's DoSavestate runs, so anything it restores that reads
+     // guest memory sees the restored contents. Copy in place; page tables/DMA/JIT fastmem point into this allocation.
+     if (s.mainram.size() != nds->MainRAMMaxSize) fatal("rollback: main RAM buffer size mismatch on load (%zu vs %u)", s.mainram.size(), nds->MainRAMMaxSize);
+-    size_t load_pages_total = 0, load_pages_copied = 0;
++    size_t load_pages_total = 0, load_pages_copied = 0, load_pages_checked = 0;
+     mainram_load_slot(s, states_, mainram_dirty, arm7_ ? &arm7_->mainram_dirty : nullptr,
+-                      nds->MainRAM, nds->MainRAMMaxSize, &load_pages_total, &load_pages_copied);
++                      nds->MainRAM, nds->MainRAMMaxSize, &load_pages_total, &load_pages_copied, &load_pages_checked);
++    const auto t_ram = trace ? std::chrono::steady_clock::now() : t0;
++    double ms_nds = 0.0, ms_timings = 0.0;
+     {
+         // The ARM9's timing table (1M entries) would be rebuilt up to four times by a load; it only changes if the
+         // memory timing registers, the protection unit or the clock speed do. Rebuilds are put off and done once.
+@@ -2656,10 +2702,16 @@ void RuntimeImpl::do_load(const State& s) {
+         nds->ARM9ClockShift = s.arm9_shift;  // (see State::arm9_shift)
+         nds->ARM9Timestamp = s.arm9_ts;
+         nds->ARM9Target = s.arm9_target;
++        const auto t_nds_end = trace ? std::chrono::steady_clock::now() : t0;
+         if (nds->ARM9ClockShift != shift_before) nds->ARM9.UpdateRegionTimings(0x00000, 0x100000);
+         else if (nds->ARM9.TimingsDirty) nds->ARM9.UpdateRegionTimings(nds->ARM9.TimingsDirtyStart, nds->ARM9.TimingsDirtyEnd);
+         nds->ARM9.TimingsDirty = false;
++        if (trace) {
++            ms_nds = std::chrono::duration<double, std::milli>(t_nds_end - t_ram).count();
++            ms_timings = ms_since(t_nds_end);
++        }
+     }
++    const auto t_sync0 = trace ? std::chrono::steady_clock::now() : t0;
+     // NTR_SCHED=native: adopt the deadlines and the armed mask the savestate just restored.
+     // The registered bodies are not serialised and are not touched by this.
+     if (sched_owner_) sched_owner_->pull_mirror();
+@@ -2677,7 +2729,7 @@ void RuntimeImpl::do_load(const State& s) {
+     // NTR_SPI=native: melonDS's SPI fields are the storage of record, so the model adopts whatever
+     // the savestate restored (SPICNT plus all three devices' protocol state).
+     if (spi_native_) spi_native_->sync_from_nds();
+-    if (trace) log("state load: melonDS %.2f ms\n", ms_since(t0));
++    const auto t_fib0 = trace ? std::chrono::steady_clock::now() : t0;
+     restore_fibers(fibers_, s.fibers);
+     fibers_.resize(s.fibers.size());
+     for (size_t i = 0; i < s.fibers.size(); i++) {
+@@ -2695,6 +2747,7 @@ void RuntimeImpl::do_load(const State& s) {
+         }
+         if (o.fiber) fiber_load(o.fiber, o.image);
+     }
++    const auto t_fib1 = trace ? std::chrono::steady_clock::now() : t0;
+     current_fiber_ = s.current_fiber;
+     cpu = s.cpu;
+     if (current_fiber_ < fibers_.size() && fibers_[current_fiber_].lr_ring) {
+@@ -2719,14 +2772,25 @@ void RuntimeImpl::do_load(const State& s) {
+     map_pages();  // memory banking may differ (VRAM, WRAM)
+     if (arm7_) arm7_->load(s.arm7);
+     collect_retired_fibers();
++    const auto t_tail0 = trace ? std::chrono::steady_clock::now() : t0;
+     vnand::restore_save(s.vnand_save, s.vnand_dirty);
+     vnand::restore_overlay(s.vnand_overlay);
+     if (spu_shadow_ && !s.spu_shadow_state.empty()) spu_shadow_->load_state(s.spu_shadow_state.data(), s.spu_shadow_state.size());
+     if (!s.spu_out_state.empty()) spu_out_.load_state(s.spu_out_state.data(), s.spu_out_state.size());
+     state_restored_ = true;
+-    // Load instrumentation: total load time plus how many of the 4 KB Main RAM pages
+-    // actually had to be copied back (identical pages are skipped).
+-    if (trace) log("state load: %.2f ms, pages copied %d/%d\n", ms_since(t0), (int)load_pages_copied, (int)load_pages_total);
++    // Load instrumentation: total load time, per-sub-step breakdown, and Main RAM page counts.
++    if (trace) {
++        const auto t_end = std::chrono::steady_clock::now();
++        const double ms_ram = std::chrono::duration<double, std::milli>(t_ram - t0).count();
++        const double ms_sync = std::chrono::duration<double, std::milli>(t_fib0 - t_sync0).count();
++        const double ms_fib = std::chrono::duration<double, std::milli>(t_fib1 - t_fib0).count();
++        const double ms_map7 = std::chrono::duration<double, std::milli>(t_tail0 - t_fib1).count();
++        const double ms_tail = std::chrono::duration<double, std::milli>(t_end - t_tail0).count();
++        const double ms_total = std::chrono::duration<double, std::milli>(t_end - t0).count();
++        log("state load: %.2f ms (ram %.2f, nds %.2f, timings %.2f, sync %.2f, fibers %.2f, map/arm7 %.2f, vnand/spu %.2f), pages copied %d/%d (checked %d)\n",
++            ms_total, ms_ram, ms_nds, ms_timings, ms_sync, ms_fib, ms_map7, ms_tail,
++            (int)load_pages_copied, (int)load_pages_total, (int)load_pages_checked);
++    }
+ }
+ 
+ int RuntimeImpl::run() {
+diff --git a/runtime/src/runtime_internal.hpp b/runtime/src/runtime_internal.hpp
+index 566cf8f69f286e142a9a6ff9db390e56fa5f78a9..06086e06a3ec09a11faf2b1777555eac078d9ae0 100644
+--- a/runtime/src/runtime_internal.hpp
++++ b/runtime/src/runtime_internal.hpp
+@@ -162,7 +162,8 @@ void mainram_save_slot(Runtime::State& s, const std::vector<Runtime::State*>& st
+ void mainram_load_slot(const Runtime::State& s, const std::vector<Runtime::State*>& states,
+                        std::array<uint8_t, 512>& dirty9, std::array<uint8_t, 512>* dirty7,
+                        uint8_t* ram, size_t ram_size,
+-                       size_t* pages_total = nullptr, size_t* pages_copied = nullptr);
++                       size_t* pages_total = nullptr, size_t* pages_copied = nullptr,
++                       size_t* pages_checked = nullptr);
+ 
+ // Internal virtual NAND persistence-ack and rollback overlay helpers (implemented in vnand.cpp).
+ namespace vnand {
+diff --git a/runtime/tests/test_sched_shadow.cpp b/runtime/tests/test_sched_shadow.cpp
+index ff6ac007332a2c89a6c863b2129f190e82819436..37536dde28475045d19619281db7f1d490cfaa0a 100644
+--- a/runtime/tests/test_sched_shadow.cpp
++++ b/runtime/tests/test_sched_shadow.cpp
+@@ -121,10 +121,50 @@ void test_mainram_rollback_no_stale_page() {
+     ntr::mainram_save_slot(b, states, dirty9, &dirty7, ram.data(), kRamSize);
+     CHECK(b.mainram[2u * 4096u + 16u] == 0x00);
+     ram[2u * 4096u + 16u] = 0xCD;
++    dirty9[0] |= (1u << 2);
+     ntr::mainram_load_slot(b, states, dirty9, &dirty7, ram.data(), kRamSize);
+     CHECK(ram[2u * 4096u + 16u] == 0x00);
+ }
+ 
++void test_mainram_dirty_load_skips_clean_pages() {
++    constexpr size_t kRamSize = 16u * 4096u;
++    std::vector<uint8_t> ram(kRamSize, 0x00);
++    std::array<uint8_t, 512> dirty9{}, dirty7{};
++    ntr::Runtime::State a, b, unreg;
++    a.mainram.resize(kRamSize, 0x00);
++    b.mainram.resize(kRamSize, 0x00);
++    unreg.mainram.resize(kRamSize, 0x00);
++    const std::vector<ntr::Runtime::State*> states = {&a, &b};
++
++    ntr::mainram_save_slot(a, states, dirty9, &dirty7, ram.data(), kRamSize);
++    // Write page 3 (tracked before intervening save of b -> lands in a.mainram_dirty_since).
++    ram[3u * 4096u + 4u] = 0x33;
++    dirty9[0] |= (1u << 3);
++    ntr::mainram_save_slot(b, states, dirty9, &dirty7, ram.data(), kRamSize);
++    // Write page 10 on ARM9 and page 12 on ARM7 (live dirty bitmaps at load time).
++    ram[10u * 4096u + 8u] = 0xAA;
++    dirty9[1] |= (1u << 2);
++    ram[12u * 4096u + 12u] = 0x77;
++    dirty7[1] |= (1u << 4);
++
++    size_t total = 0, copied = 0, checked = 0;
++    ntr::mainram_load_slot(a, states, dirty9, &dirty7, ram.data(), kRamSize, &total, &copied, &checked);
++    CHECK(total == 16);
++    CHECK(checked == 3);
++    CHECK(copied == 3);
++    CHECK(ram[3u * 4096u + 4u] == 0x00);
++    CHECK(ram[10u * 4096u + 8u] == 0x00);
++    CHECK(ram[12u * 4096u + 12u] == 0x00);
++
++    // Unregistered state falls back to full scan even with empty dirty bitmaps.
++    ram[5u * 4096u] = 0xEE;
++    ntr::mainram_load_slot(unreg, states, dirty9, &dirty7, ram.data(), kRamSize, &total, &copied, &checked);
++    CHECK(total == 16);
++    CHECK(checked == 16);
++    CHECK(copied == 1);
++    CHECK(ram[5u * 4096u] == 0x00);
++}
++
+ // Rollback fix 2: take_save_pending() must retain dirty until commit_save(gen) acknowledges the
+ // matching generation, and a stale generation must not clear a newer dirty save.
+ void test_vnand_save_ack_retains_dirty() {
+@@ -279,6 +319,7 @@ int test_sched_shadow() {
+     test_wrong_target_is_caught();
+     test_zero_comparisons_fails();
+     test_mainram_rollback_no_stale_page();
++    test_mainram_dirty_load_skips_clean_pages();
+     test_vnand_save_ack_retains_dirty();
+     test_vnand_overlay_rollback();
+     test_flush_pending_save_retry_and_commit();
